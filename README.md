@@ -15,7 +15,7 @@ A second queue is for builds: if many worktrees want to build at once, they take
 
 ![The panel for Orca, light and dark: two branches land, two wait, one worker builds, three have landed](docs/panel.png)
 
-Without the panel, `python ouroboros.py status` says the same:
+Without the panel, `python ouroboros.py status` says the same, and `status --watch` keeps it open and up to date:
 
 ```
 OUROBOROS                                             main 79b21d6, 2 not uploaded
@@ -63,6 +63,7 @@ A coding agent can do all of this for you: see [the skill](#the-skill).
 | `hand-in [branch]` | hands in what is committed. `--title "What it brings"` is shown to the others, `--wait` waits for the end |
 | `wait [branch]` | until it has ended: exit code 0 if it landed, 1 if not, and it says why |
 | `status` | what lands, waits, has ended, and who builds |
+| `status --watch` | the same, [live](#the-live-view), until Ctrl+C |
 | `follow` | after a landing: puts your branch onto the new main, without the commits that have landed |
 | `take-out [branch]` | out of the queue again |
 | `start` | tries at once what is held, and goes on after the queue was stopped |
@@ -71,6 +72,14 @@ A coding agent can do all of this for you: see [the skill](#the-skill).
 | `turn <name> -- command` | runs another heavy program, such as a game, when it is its turn |
 
 Nothing has to run all the time. The first `hand-in` starts the queue in the background, and it ends when nothing waits. If it is killed, for example with the computer, main is whole, and the next command goes on where it was.
+
+## The live view
+
+`status --watch` renews itself every second, in place, and Ctrl+C ends it with the terminal as it was. It follows the size of the window: in a low one the branches that have ended go first, then the ends of the longest lists, which say how many more there are.
+
+It only reads: it starts no queue and takes no turn, asks git only when main has moved or was uploaded, and takes less than 1 % of one thread of the processor. Several can be open. If its output is no terminal, or one that nothing can be drawn over (`TERM=dumb`), it prints the status once and ends, so a script never hangs in it.
+
+It is tried in Windows Terminal's kind of console with cmd, PowerShell and Git Bash, and in the window of Git Bash itself. If `make` calls it on Windows with `SHELL := cmd.exe`, that asks after Ctrl+C whether to end; for this one target `SHELL := sh.exe` and `.SHELLFLAGS := -c` let make start Python directly.
 
 ## The settings
 
@@ -110,6 +119,7 @@ With several projects you choose one at the top of the panel. A project is in th
 python tests/check_settings.py
 python tests/check_builds.py
 python tests/check_measuring.py
+python tests/check_live.py
 python tests/check_queue.py
 python tests/check_private.py
 orca plugin test .

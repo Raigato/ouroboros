@@ -3,6 +3,7 @@
     python ouroboros.py hand-in [branch] [--wait]   as it is committed now. Without a name: the branch checked out here.
                                                     --title "What it brings, in one plain sentence"
     python ouroboros.py status [--json]             what lands, what waits, how the last ones ended, and who builds
+    python ouroboros.py status --watch              the same, kept open and always up to date, until Ctrl+C
     python ouroboros.py take-out [branch]           out of the queue again
     python ouroboros.py wait [branch]               until it has ended: 0 if it landed, 1 if not, and it says why
     python ouroboros.py follow                      after a landing: put the branch checked out here onto the new main
@@ -37,12 +38,14 @@ import math
 import os
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import textwrap
 import threading
 import time
 import traceback
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -246,9 +249,14 @@ def settings_of(commit):
 
 def settings_of_main():
     """What is wrong on main must not keep out the branch that puts it right, so the usual values count then."""
+    if "settings" in KEPT:
+        return KEPT["settings"]
     with contextlib.suppress(Wrong):
         return settings_of(REF) or understand("")
     return understand("")
+
+
+KEPT = {}       # the settings of main, in the live view: it reads them anew only when main has moved
 
 
 def settings_here():
@@ -556,21 +564,30 @@ def write_status():
     with SHOWN:
         if NOW.get("alive"):
             write_json(HOME / "now.json", NOW)
+    settings = settings_of_main()
+    about = {"call": CALL, "tickets": str(ticket_folder(settings)), "main": BRANCH, "version": VERSION,
+             "first": settings.first.why if settings.first.files else None,
+             "turns": [{"name": name, "title": rule.title, "about": rule.about} for name, rule in settings.turns.items()]}
+    status = how_it_stands(settings)
+    if read_json(HOME / "about.json") != about:        # where the panel finds the rest
+        write_json(HOME / "about.json", about)
+    write_json(HOME / "status.json", status)
+
+
+def main_and_uploads():
+    left = try_git("log", "--format=%h %s", f"refs/remotes/origin/{BRANCH}..{REF}", at=COMMON)
+    return {"main": git("rev-parse", "--short", REF, at=COMMON), "not_uploaded": left.stdout.splitlines() if left.returncode == 0 else None}
+
+
+def how_it_stands(settings):
+    """What status.json says."""
     now, ended = read_json(HOME / "now.json") or {}, history()
     queue = waiting()
     # One that has just ended is no more at work, even if the queue still tidies up behind it.
     at_it = [each for each in now.get("branches", ()) if any(entry["branch"] == each["branch"] and entry["commit"] == each["commit"] for entry in queue)]
     busy = {each["branch"] for each in at_it}
-    main = git("rev-parse", "--short", REF, at=COMMON)
-    left = try_git("log", "--format=%h %s", f"refs/remotes/origin/{BRANCH}..{REF}", at=COMMON)
     took = [old["seconds"] for old in ended if old["state"] == "landed" and old.get("tip") and old["seconds"]][:10]
-    settings = settings_of_main()
-    about = {"call": CALL, "tickets": str(ticket_folder(settings)), "main": BRANCH, "version": VERSION,
-             "first": settings.first.why if settings.first.files else None,
-             "turns": [{"name": name, "title": rule.title, "about": rule.about} for name, rule in settings.turns.items()]}
-    if read_json(HOME / "about.json") != about:        # where the panel finds the rest
-        write_json(HOME / "about.json", about)
-    write_json(HOME / "status.json", {
+    return {
         "written": time.time(),
         "alive": now.get("alive"),
         "now": {"branches": at_it, "began": now["began"], "steps": now["steps"], "tests": now.get("tests"), "short": now.get("short")} if busy and now.get("steps") else None,
@@ -579,9 +596,8 @@ def write_status():
                     for entry in queue if entry["branch"] not in busy],
         "results": [{key: old.get(key) for key in ("branch", "title", "worker", "state", "commit", "tip", "step", "reason", "log", "ended", "seconds")} for old in ended[:20]],
         "usual_seconds": round(statistics.median(took)) if took else None,
-        "main": main,
-        "not_uploaded": left.stdout.splitlines() if left.returncode == 0 else None,
-    })
+        **main_and_uploads(),
+    }
 
 
 def give_signs_of_life(end):
@@ -632,11 +648,20 @@ def processor():
     """How busy it is, in percent."""
     if not WINDOWS:
         return min(100, 100 * os.getloadavg()[0] / (os.cpu_count() or 1))
-    before, after = (ctypes.c_uint64 * 3)(), (ctypes.c_uint64 * 3)()
-    for times in (before, after):
-        ctypes.windll.kernel32.GetSystemTimes(*(ctypes.byref(times, place * 8) for place in range(3)))
-        time.sleep(0 if times is after else 0.4)
-    idle, kernel, user = (new - old for new, old in zip(after, before))
+    before = processor_times()
+    time.sleep(0.4)
+    return busy_since(before)
+
+
+def processor_times():
+    """On Windows: how long it was idle since the start of the computer, in the system, which counts that too, and in programs."""
+    times = (ctypes.c_uint64 * 3)()
+    ctypes.windll.kernel32.GetSystemTimes(*(ctypes.byref(times, place * 8) for place in range(3)))
+    return tuple(times)
+
+
+def busy_since(before):
+    idle, kernel, user = (new - old for new, old in zip(processor_times(), before))
     return 100 - 100 * idle / max(1, kernel + user)
 
 
@@ -681,14 +706,14 @@ def shared_threads(count, percent):
     return {each for each in range(count) if (each + 1) * free // count == each * free // count}
 
 
-def shortage():
+def shortage(busy=processor):
     """What builds lack at the moment, in a few words, or None. The same limits as in the panel."""
     free, reserved = memory()
     if not reserved:
         return None
     if free < 4 or reserved >= 80:
         return "memory is short"
-    return "the processor is busy" if processor() > 95 else None
+    return "the processor is busy" if busy() > 95 else None
 
 
 def is_wanted_elsewhere(programs):
@@ -1385,6 +1410,21 @@ def turns():
     return found
 
 
+def turns_as_written():
+    """The same for the live view, which only reads and must cost nothing. Why the first one waits, it has written down itself; an older program
+    did not, and then it is what the line shows."""
+    settings, found = settings_of_main(), []
+    for name, rule in settings.turns.items():
+        queue, why = in_line(tickets(folder := turn_folder(settings, name))), None
+        if first := first_to_wait(queue):
+            said = read_json(folder / "start/why") or {}
+            why = said.get("why") if said.get("ticket") == first.name else None
+            if not why and (is_alone(first) or is_first(first) or is_big(first, rule)):
+                why = must_wait(queue, first.name, rule, False)
+        found += [(name, as_they_go([each for each in queue if not each.kept]), why)] if queue else []
+    return found
+
+
 # ---------------------------------------------------------------- The commits that become main
 
 
@@ -1970,14 +2010,23 @@ def start_queue():
 WIDE = 80
 
 
-def colors():
-    """Green, red, yellow and plain, where the terminal shows them."""
-    if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
-        return [lambda text: text] * 3
+def obeys():
+    """Whether the output is a terminal that follows the usual signs for colors and places. On Windows it is told to."""
+    if not sys.stdout.isatty():
+        return False
     if WINDOWS:
         output, mode = ctypes.windll.kernel32.GetStdHandle(-11), ctypes.c_uint32()
-        if not ctypes.windll.kernel32.GetConsoleMode(output, ctypes.byref(mode)) or not ctypes.windll.kernel32.SetConsoleMode(output, mode.value | 4):
-            return [lambda text: text] * 3
+        return bool(ctypes.windll.kernel32.GetConsoleMode(output, ctypes.byref(mode)) and ctypes.windll.kernel32.SetConsoleMode(output, mode.value | 4))
+    return True
+
+
+LIVE = False        # whether this program shows the live view
+
+
+def colors():
+    """Green, red, yellow and plain, where the terminal shows them."""
+    if os.environ.get("NO_COLOR") or not (LIVE or obeys()):
+        return [lambda text: text] * 3
     return [lambda text, code=code: f"\033[{code}m{text}\033[0m" for code in (32, 31, 33)]
 
 
@@ -2012,7 +2061,12 @@ def builds():
     return [each for each in in_line(tickets(ticket_folder(settings_of_main()))) if each.kind != "landing"]
 
 
-def picture_of_builds(building, lack, no_room=None):
+def a_part(label, entries, stays):
+    """Of the picture: entries are lists of lines, and so many of them, the first ones, have to be seen also in a low window."""
+    return SimpleNamespace(label=label, entries=entries, stays=stays)
+
+
+def part_of_builds(building, lack, no_room=None):
     """Apart from the landings: these are workers who build their own unfinished work. Nothing if nobody does."""
     if not building:
         return []
@@ -2020,37 +2074,40 @@ def picture_of_builds(building, lack, no_room=None):
     lines = ["", "BUILDS   Workers building their own unfinished work. These are not landings."]
     if lack and any(each.builds for each in building):
         lines.append(" " * 9 + yellow(f"Slow at the moment: {lack}."))
+    entries, lines = [lines], []
     for one in building:
         if one.builds:
             waited = int((one.began - one.asked) / 60) if one.began else 0
             since = "building" + (f" for {clock(time.time() - one.began)}" if one.began else "") + (f", waited {waited} min before" if waited else "")
-            lines.append(" " * 9 + yellow("now  ") + fit(name_of_build(one), 25) + since)
+            entries.append([" " * 9 + yellow("now  ") + fit(name_of_build(one), 25) + since])
+    stays = len(entries) + 1
     if no_room and any(not each.builds and not each.main for each in building):
         lines += textwrap.wrap(f"No other one begins now: {no_room}.", WIDE, initial_indent=" " * 9, subsequent_indent=" " * 9)
     for number, one in enumerate((each for each in building if not each.builds), 1):
         small = f", goes first: {settings_of_main().first.why}" if is_first(one) else ", small: may go first" if one.kind == "small" else ""
-        lines.append(" " * 9 + f"{number:<5}" + fit(name_of_build(one), 25) + f"waiting for {clock(time.time() - one.asked)}{small}")
-    return lines
+        entries.append([*lines, " " * 9 + f"{number:<5}" + fit(name_of_build(one), 25) + f"waiting for {clock(time.time() - one.asked)}{small}"])
+        lines = []
+    return [a_part("BUILDS", entries, stays)]
 
 
 def name_of_build(one):
     return "main checkout" if one.main else re.split(r"[\\/]", one.root)[-1]
 
 
-def picture_of_turns(kinds):
-    yellow, lines = colors()[2], []
+def parts_of_turns(kinds):
+    yellow, parts = colors()[2], []
     for name, queue, why in kinds:
-        lines.append("")
-        waiting_ = 0
+        entries, waiting_ = [], 0
         for place, one in enumerate(sorted(queue, key=lambda each: not each.builds)):
             waiting_ += not one.builds
             state = f"running for {clock(time.time() - one.began)}" if one.builds else f"waits for {clock(time.time() - one.asked)}"
             state += f", goes first: {settings_of_main().first.why}" if is_first(one) and not one.builds else ""
             head = yellow("now  ") if one.builds else f"{waiting_:<5}"
-            lines.append(fit(name.upper() if place == 0 else "", 9) + head + fit(name_of_build(one), 25) + state)
+            entries.append([""] * (place == 0) + [fit(name.upper() if place == 0 else "", 9) + head + fit(name_of_build(one), 25) + state])
             if waiting_ == 1 and not one.builds and why:
-                lines += textwrap.wrap(why, WIDE, initial_indent=" " * 14, subsequent_indent=" " * 14)
-    return lines
+                entries[-1] += textwrap.wrap(why, WIDE, initial_indent=" " * 14, subsequent_indent=" " * 14)
+        parts.append(a_part(name.upper(), entries, sum(bool(each.builds) for each in queue) + 1))
+    return parts
 
 
 def how_many(building):
@@ -2058,8 +2115,13 @@ def how_many(building):
     return ", ".join([f"{now} building"] * bool(now) + [f"{len(building) - now} waiting to build"] * (len(building) > now))
 
 
-def picture(status, building=(), lack=None, kinds=(), no_room=None):
-    """The lines that status prints, made from nothing but status.json and the tickets of the builds."""
+def picture(*what):
+    """The lines that status prints."""
+    return [line for part in parts_of_picture(*what) for entry in part.entries for line in entry]
+
+
+def parts_of_picture(status, building=(), lack=None, kinds=(), no_room=None):
+    """The picture, made from nothing but status.json and the tickets of the builds. The most important parts come first."""
     green, red, yellow = colors()
     left = status["not_uploaded"]
     uploaded = "never uploaded" if left is None else f"{len(left)} not uploaded" if left else "all uploaded"
@@ -2087,19 +2149,24 @@ def picture(status, building=(), lack=None, kinds=(), no_room=None):
         lines.append(" " * 9 + " > ".join(paint(text) for text, paint in parts) + took.rjust(max(len(took) + 1, WIDE - 9 - len(plain))))
         if now.get("short") and not stopped:
             lines += textwrap.wrap(f"waits: {now['short']}", WIDE, initial_indent=" " * 9, subsequent_indent=" " * 9)
+    parts = [a_part("", [lines], 1)]
     if status["waiting"]:
-        lines.append("")
+        parts.append(a_part("WAITING", [], 1))
         for number, entry in enumerate(status["waiting"], 1):
+            lines = [""] * (number == 1)
+            parts[-1].entries.append(lines)
             lines.append(("WAITING" if number == 1 else "").ljust(9) + f"{number:<3}" + fit(short(entry["branch"]), 22) + fit(entry["title"], WIDE - 34).rstrip())
             if entry.get("first"):
                 lines += textwrap.wrap(f"goes first: {entry['first']}", WIDE, initial_indent=" " * 12, subsequent_indent=" " * 12)
             if entry["held"]:
                 again = f"at {time.strftime('%H:%M', time.localtime(entry['again']))}" if entry["again"] > time.time() else "next"
                 lines += textwrap.wrap(fit(f"tried again {again}: {entry['held']}", 400).rstrip(), WIDE, initial_indent=" " * 12, subsequent_indent=" " * 12)
-    lines += picture_of_builds(building, lack, no_room) + picture_of_turns(kinds)
+    parts += part_of_builds(building, lack, no_room) + parts_of_turns(kinds)
+    if status["results"]:
+        parts.append(a_part("LATELY", [], 0))
     for number, old in enumerate(status["results"][:8]):
-        if number == 0:
-            lines.append("")
+        lines = [""] * (number == 0)
+        parts[-1].entries.append(lines)
         good = old["state"] == "landed"
         end = f"{(old['tip'] or old['commit'])[:7]} {old['title']}" if good else f"{old['step']}: {old['reason']}" if old["state"] == "failed" else ""
         state = {"landed": "landed", "failed": "FAILED"}.get(old["state"], "out")
@@ -2108,7 +2175,254 @@ def picture(status, building=(), lack=None, kinds=(), no_room=None):
         if old["state"] == "failed" and old["log"]:
             # Never cut, as somebody has to open it.
             lines.append(" " * 29 + f"log: {old['log']}" if len(old["log"]) <= WIDE - 34 else " " * 9 + old["log"])
-    return lines
+    return parts
+
+
+# ---------------------------------------------------------------- The live view
+
+
+def in_rows(parts, rows):
+    """The lines of the picture that fit into so many rows. What has ended goes first, then the ends of the longest lists; each says how many more
+    there are."""
+    kept = [len(part.entries) for part in parts]
+
+    def lines_of(part, count):
+        shown = [line for entry in part.entries[:count] for line in entry]
+        if left := len(part.entries) - count:
+            shown += [" " * 9 + f"and {left} more"] if count else ["", part.label.ljust(9) + f"{left}, for which there is no room"]
+        return shown
+
+    def lines():
+        return [line for part, count in zip(parts, kept) for line in lines_of(part, count)]
+
+    while len(lines()) > rows:
+        spare = [(part.stays == 0, count - part.stays, place) for place, (part, count) in enumerate(zip(parts, kept)) if count > part.stays]
+        if not spare:
+            break
+        kept[max(spare)[2]] -= 1
+    if len(lines()) > rows and not parts[-1].stays:
+        parts, kept = parts[:-1], kept[:-1]
+    found = lines()
+    return found if len(found) <= rows else [*found[:rows - 1], f"{len(found) - rows + 1} more lines, for which the window is too low"][:rows]
+
+
+def cut(line, columns):
+    """So much of a line as fits into the window, with its colors, and what stood behind it before cleared away."""
+    found, used, colored = "", 0, False
+    for piece in re.split(r"(\033\[\d+m)", line):
+        if re.fullmatch(r"\033\[\d+m", piece):
+            found, colored = found + piece, piece != "\033[0m"
+            continue
+        for sign in piece:
+            sign = sign if sign.isprintable() else " "      # what a name brings along must not command the terminal
+            wide = 0 if unicodedata.combining(sign) else 2 if unicodedata.east_asian_width(sign) in "WF" else 1
+            if used + wide > columns:
+                return found + "\033[0m" * colored
+            found, used = found + sign, used + wide
+    return found + "\033[K" * (used < columns)      # not in a full line: some terminals would take away its last sign
+
+
+class Screen:
+    """The terminal, on its second screen: the first one, and what can be scrolled back to, stay as they are."""
+
+    def __init__(self):
+        self.shown, self.drawn, self.whole, self.restore = [], None, 0, []
+        self.keys = str     # says what was typed: nothing, if this program does not take the keys
+        self.told = self.asked = None       # the size of a terminal of Git Bash, and when it was asked for
+
+    @staticmethod
+    def of_git_bash():
+        """Its window can be no console of Windows but a pipe with a name of its own, which follows the usual signs."""
+        if not WINDOWS or sys.stdout.isatty():
+            return False
+        import msvcrt
+        name = ctypes.create_string_buffer(1024)
+        kernel = ctypes.WinDLL("kernel32")
+        with contextlib.suppress(OSError, ValueError):
+            if kernel.GetFileInformationByHandleEx(ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdout.fileno())), 2, name, len(name)):     # FileNameInfo
+                length = int.from_bytes(name.raw[:4], "little")
+                return bool(re.search(r"\\(msys|cygwin)-[0-9a-f]+-pty\d+-to-master", name.raw[4:4 + length].decode("utf-16-le", "replace")))
+        return False
+
+    def open(self):
+        """False if this is no terminal, or one that cannot draw over what it shows."""
+        self.pipe = self.of_git_bash()
+        if os.environ.get("TERM") == "dumb" or not (self.pipe or sys.stdout.isatty()):
+            return False
+        if WINDOWS and not self.pipe:
+            kernel, mode = ctypes.windll.kernel32, ctypes.c_uint32()
+            output = kernel.GetStdHandle(-11)
+            if not kernel.GetConsoleMode(output, ctypes.byref(mode)) or not obeys():
+                return False
+            self.restore.append(lambda: kernel.SetConsoleMode(output, mode.value))
+        self.take_keys()
+        self.restore.append(lambda: self.write("\033[0m\033[?25h\033[?1049l"))
+        self.write("\033[?1049h\033[?25l")
+        return True
+
+    def take_keys(self):
+        """From here on Ctrl+C is a key like all others, which only this program gets: else whoever has started it, such as make, ends too, and says
+        something or even asks. What is typed does not stand in the picture. Where that is not possible, Ctrl+C ends it as usual."""
+        if self.pipe or not sys.stdin.isatty():     # a pipe of Git Bash: taking the keys there blocks its window
+            return
+        if WINDOWS:
+            import msvcrt
+            kernel, mode = ctypes.windll.kernel32, ctypes.c_uint32()
+            typed = kernel.GetStdHandle(-10)
+            if kernel.GetConsoleMode(typed, ctypes.byref(mode)) and kernel.SetConsoleMode(typed, mode.value & ~1):      # ENABLE_PROCESSED_INPUT
+                self.restore.append(lambda: kernel.SetConsoleMode(typed, mode.value))
+                self.keys = lambda: "".join(iter(lambda: msvcrt.getwch() if msvcrt.kbhit() else "", ""))
+            return
+        import select
+        import termios
+        before, typed = termios.tcgetattr(sys.stdin), sys.stdin.fileno()
+        termios.tcsetattr(typed, termios.TCSANOW, [*before[:3], before[3] & ~(termios.ECHO | termios.ICANON | termios.ISIG), *before[4:]])
+        self.restore.append(lambda: termios.tcsetattr(typed, termios.TCSAFLUSH, before))
+
+        def keys():
+            if not select.select([typed], [], [], 0)[0]:
+                return ""
+            return os.read(typed, 1024).decode(errors="replace") or "\x03"      # nothing: the window is gone
+        self.keys = keys
+
+    def rest(self, seconds):
+        """Waits, but not longer than until Ctrl+C."""
+        if "\x03" in self.keys():
+            raise KeyboardInterrupt
+        time.sleep(seconds)
+
+    def close(self):
+        while self.restore:
+            with contextlib.suppress(OSError, ValueError):      # the window may be gone
+                self.restore.pop()()
+
+    @staticmethod
+    def write(text):
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+    def size(self):
+        """Columns and rows."""
+        if not self.pipe:
+            with contextlib.suppress(OSError):
+                if all(found := tuple(os.get_terminal_size(sys.stdout.fileno()))):
+                    return found
+            return 80, 24
+        if not self.asked or time.monotonic() - self.asked > 5:        # it takes a program to ask
+            self.asked = time.monotonic()
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                rows, columns = map(int, subprocess.run(["stty", "size"], stdin=sys.stdin, capture_output=True, text=True, timeout=5).stdout.split())
+                self.told = (columns, rows) if columns and rows else None
+        return self.told or (80, 24)
+
+    def draw(self, lines, size):
+        """Only what has changed, and now and then all of it, in case something else has written into the window."""
+        columns, rows = size
+        text = "" if size == self.drawn else "\033[0m\033[2J"
+        if text:
+            self.shown = []
+        whole = bool(text) or time.monotonic() - self.whole > 10
+        lines = [cut(line, columns) for line in lines[:rows]]
+        lines += ["\033[K"] * (len(self.shown) - len(lines))
+        for row, line in enumerate(lines):
+            if whole or row >= len(self.shown) or self.shown[row] != line:
+                text += f"\033[{row + 1};1H{line}"
+        if text:
+            self.write(text)
+        self.shown, self.drawn, self.whole = lines, size, time.monotonic() if whole else self.whole
+
+
+def stamp(file):
+    """Changes whenever the file does."""
+    with contextlib.suppress(OSError):
+        found = file.stat()
+        return found.st_mtime_ns, found.st_size
+    return None
+
+
+class Look:
+    """What the live view shows. It only reads, and asks git only when main has moved or was uploaded, which the files of git tell."""
+
+    def __init__(self):
+        self.status = self.file = self.refs = self.git = self.what = None
+        self.times = self.parts = ()
+
+    def again(self):
+        refs = [stamp(COMMON / name) for name in (REF, f"refs/remotes/origin/{BRANCH}", "packed-refs", "reftable/tables.list")]
+        if refs != self.refs:
+            KEPT.clear()
+            KEPT["settings"] = settings_of_main()
+            self.git, self.refs = main_and_uploads(), refs
+        file = stamp(HOME / "status.json")
+        if file != self.file or not self.status:
+            if found := read_json(HOME / "status.json"):
+                self.status, self.file = found, file
+            elif not self.status:       # nothing was ever handed in here
+                self.status = how_it_stands(settings_of_main())
+        building = builds()
+        self.what = ({**self.status, **self.git}, building, shortage(self.busy) if building else None, turns_as_written(),
+                     lack_of_memory(settings_of_main()) if building else None)
+
+    def busy(self):
+        """Of the last seconds, without waiting for it."""
+        if not WINDOWS:
+            return processor()
+        before = self.times[0] if self.times else None
+        self.times = [*self.times[-4:], processor_times()]
+        return busy_since(before) if before else 0
+
+
+def watch():
+    """status, kept open. Without a terminal that can be drawn on it is the usual one, so that no program hangs in it."""
+    global LIVE, WIDE
+    screen, look, usual = Screen(), Look(), WIDE
+    try:
+        for name in {"SIGTERM", "SIGHUP", "SIGBREAK"} & set(dir(signal)):       # so that the terminal is put right then too
+            signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
+        if screen.open():
+            LIVE = True
+            while True:
+                next_one, trouble = time.monotonic() + EVERY, None
+                try:
+                    look.again()
+                except Exception as problem:        # whatever it is, it may be over in a second
+                    trouble = what_is_wrong(problem)
+                while True:
+                    size = screen.size()
+                    WIDE = max(60, min(110, size[0]))
+                    screen.draw(live_picture(look, trouble, size[1]), size)
+                    while (left := next_one - time.monotonic()) > 0 and screen.size() == size:
+                        screen.rest(min(left, 0.1))
+                    if left <= 0:
+                        break
+    except KeyboardInterrupt:
+        return 0
+    except OSError:         # the window is gone
+        return 1
+    finally:
+        before = signal.signal(signal.SIGINT, signal.SIG_IGN)       # a second Ctrl+C must not come between
+        screen.close()
+        signal.signal(signal.SIGINT, before)
+        LIVE, WIDE = False, usual
+        KEPT.clear()
+    return show(False)
+
+
+EVERY = 1       # second
+
+
+def what_is_wrong(problem):
+    return f"The picture is old: {type(problem).__name__}: {problem}"
+
+
+def live_picture(look, trouble, rows):
+    try:
+        look.parts = parts_of_picture(*look.what) if look.what else []
+    except Exception as problem:        # the last one stays
+        trouble = trouble or what_is_wrong(problem)
+    lines = [colors()[1](trouble)] if trouble else []
+    lines += in_rows(look.parts, rows - len(lines)) if look.parts and rows > len(lines) else []
+    return lines + ["", "Live. Ctrl+C ends it."] if len(lines) + 2 <= rows else lines
 
 
 # ---------------------------------------------------------------- Commands
@@ -2257,6 +2571,7 @@ def main():
     parser.add_argument("branch", nargs="?")
     parser.add_argument("--wait", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--watch", action="store_true", help="for status: keep it open and up to date, until Ctrl+C")
     parser.add_argument("--title", help="for hand-in: one plain sentence about what it brings")
     parser.add_argument("--small", action="store_true", help="for build: only a few files, so it may go before big ones")
     parser.add_argument("--for", dest="asker", type=int, metavar="PID", help="for limit: which program. For build and turn: the program that asks. Nobody waits for a turn any more once it has ended")
@@ -2277,7 +2592,9 @@ def main():
         if chosen.command in ("wait", "take-out"):
             return {"wait": wait, "take-out": take_out}[chosen.command](this_branch(chosen.branch))
         if chosen.command == "status":
-            return show(chosen.json)
+            if chosen.watch and chosen.json:
+                sys.exit("Either --watch or --json.")
+            return watch() if chosen.watch else show(chosen.json)
         if chosen.command == "settings":
             return show_settings(chosen.branch)
         if chosen.command == "build":
