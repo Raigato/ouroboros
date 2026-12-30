@@ -91,6 +91,39 @@ The turns of `python ouroboros.py build`. The first ones always build. More do i
 
 If your build script asks for the turn itself, call it through `python ouroboros.py build --for <its process id> -- your-script`: if the script is killed while it waits, nothing is built for it. The variable `OUROBOROS_TURN` is the path of the worktree whose turn it is; within that, `build` runs at once.
 
+## `[limit]`
+
+So that the computer stays usable while others work on it.
+
+| Setting | Usual | What it says |
+|---|---|---|
+| `processor` | 100 | how many percent of the processor all landings, builds and turns may use together. They get only so many of its threads, always the same ones, and so does all they start. A build of the main checkout is free of it. Not on macOS |
+| `card_memory` | 90 | the next turn begins only while the memory of the graphics card is not fuller than that, with what the program needs. For NVIDIA cards; others are not looked at |
+
+A script that starts heavy programs without the queue has to keep to the limit itself.
+
+## `[turns.<name>]`
+
+Turns for other heavy programs, such as a game that draws or a tool that needs the whole graphics card. Give each kind a name, for example `[turns.game]`, and run it with `python ouroboros.py turn game -- the-program its-arguments`. It waits, runs the program at a low priority, and ends with its exit code. The order is strict, so that nobody has to wait for ever, and each worktree has one turn at a time. `status` shows who has the turn, who waits, and why.
+
+| Setting | Usual | What it says |
+|---|---|---|
+| `at_most` | 1 | how many at once. While a program of `slow_while` runs, never more than one |
+| `minutes` | 30 | after that the turn is over, and a program that was started by `turn` is ended |
+| `patience` | 10 | minutes. If the next one finds no room for so long, it goes on all the same, as soon as no other one runs |
+| `card_gb` | 0 | how much memory of the graphics card one needs |
+| `card_load`, `load` | 75, 90 | room is there only if the card and the processor are not busier than that, in percent |
+| `free_gb` | 4 | and so much memory is free |
+| `seconds` | 20 | between two starts while one runs, as a program that begins does not show yet what it needs |
+
+- `--card-gb 11` and `--minutes 5` count for this one time. `--as "a name"` is for programs that belong to no worktree; they can be started from any folder if they call the copy of the program in the project by its path.
+- A script that has to start the program itself takes `turn game --hold`. It says `TURN` when it is time, and the turn ends when its input is closed. If a process id is written to its input, the turn lasts until that process has ended.
+- Within a turn, the variable `OUROBOROS_TURNS` has its name, and asking for it again gives it at once.
+
+## New settings and an old program
+
+A branch is checked by the program that is on main. If a new version of Ouroboros brings a setting that you want to use, land the new program first, and the setting after it.
+
 ## An example
 
 ```toml

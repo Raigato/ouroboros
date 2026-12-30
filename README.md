@@ -68,12 +68,15 @@ A coding agent can do all of this for you: see [the skill](#the-skill).
 | `start` | tries at once what is held, and goes on after the queue was stopped |
 | `not-uploaded` | what is on main and not uploaded |
 | `build [--small] [-- command]` | builds this worktree when it is its turn, or runs the command |
+| `turn <name> -- command` | runs another heavy program, such as a game, when it is its turn |
 
 Nothing has to run all the time. The first `hand-in` starts the queue in the background, and it ends when nothing waits. If it is killed, for example with the computer, main is whole, and the next command goes on where it was.
 
 ## The settings
 
 They stand in `ouroboros.toml` at the top of the project. Every setting, with an example for a larger project: [docs/settings.md](docs/settings.md). `python ouroboros.py settings` says whether the file is right, and `settings <file>` looks at another one before you put it in its place.
+
+So that you can go on working at the computer, `[limit]` keeps builds, landings and turns to a share of the processor.
 
 A branch is checked with its own settings, so a branch may change them. Handing in a branch runs its build and its tests on your computer: hand in only what you would build yourself.
 

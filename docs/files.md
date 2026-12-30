@@ -33,3 +33,5 @@ Times are seconds since 1970.
 ## Tickets
 
 Every build that runs or waits has a file in the folder of the tickets. Its name is the time of asking, in tenths of a microsecond since the year 1 with 19 digits, then `-` and the process id. In it, with `|` between: the folder of the worktree, `True` if that is the main checkout, the time as `HH:MM`, `small`, `big` or `landing`, and, once it builds, the second when that began. A ticket whose process has ended does not count. `start/reserved` is how much memory is reserved, in percent, written while somebody waits.
+
+The [turns for other programs](settings.md#turnsname) have the same tickets, each kind in its folder `turns/<name>` there. In place of `small` or `big` they say how many GB of the graphics card's memory the program needs.

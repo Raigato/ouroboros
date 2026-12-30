@@ -49,6 +49,7 @@ Add only what the project calls for. Look up the exact words in [references/sett
 - A generated file that is committed: `[[generated]]`, and a landing writes it again, so branches never collide in it.
 - Several tests: `test = ["npm run lint", "npm test"]`. Checks go under `test`, even if CI runs them before the build. Or `[[test]]` tables, which can also set a time limit and say how to read the number of tests.
 - A build that takes minutes: `[build]` with `inputs`, so that the same code is not built twice.
+- If people work at the computer meanwhile: `[limit]` with `processor = 85` leaves them a part of it.
 - Do not guess patterns for reading tests. Try them on what the command really says, or leave them out.
 
 ## 3. Show it, and ask
@@ -121,4 +122,4 @@ After a yes: when `status` shows nothing at work, remove the two worktrees of th
 
 ## Update
 
-Compare `--version` of the project's copy with that of `assets/ouroboros.py`. If this one is newer, copy it over on a branch and hand the branch in. The queue goes on with the new program by itself.
+Compare `--version` of the project's copy with that of `assets/ouroboros.py`. If this one is newer, copy it over on a branch and hand the branch in. New settings go on a second branch after that, as a branch is checked by the program that is on main. The queue goes on with the new program by itself.

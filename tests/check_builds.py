@@ -1,4 +1,4 @@
-"""Checks the turns to build: whose turn it is in made-up queues, and real programs that wait for each other. About a minute.
+"""Checks the turns to build and those for other programs: whose turn it is in made-up queues, and real programs that wait for each other. About a minute.
 
     python tests/check_builds.py [words]     only the cases whose names have one of the words"""
 import os
@@ -178,7 +178,132 @@ def shown_apart_from_landings(p):
     assert "gone" not in said and "now queue" not in " ".join(said.split()) and len(list(p.tickets.glob("*-*"))) == 6, said
 
 
-CASES = [whose_turn, in_order, with_room, ends_with_its_program, answers_like_the_command, shown_apart_from_landings]
+def who_must_wait(p):
+    """Turns for other programs, in the order they came: name, whether it has the turn."""
+    cases = [
+        ("The first one goes", "a 0, b 0", "a", None),
+        ("The order is strict", "a 0, b 0", "b", "1 waiting before this one"),
+        ("A second one beside the first", "a 1, b 0", "b", None),
+        ("No third one", "a 1, b 1, c 0", "c", "a and b have the turn"),
+        ("Each checkout has one", "a 1, a 0", "a", "this checkout has a turn already"),
+        ("and its second one keeps nobody from the place", "a 1, a 0, b 0", "b", None),
+        ("Nobody goes beside another one while the computer is wanted elsewhere", "a 1, b 0 alone", "b", "a has the turn"),
+    ]
+    rule = SimpleNamespace(at_most=2)
+    for what, queue, mine, wanted in cases:
+        queue, alone = queue.removesuffix(" alone"), queue.endswith("alone")
+        made = [SimpleNamespace(name=str(place), root=f"/some/{each.split()[0]}", main=False, builds=each.endswith("1")) for place, each in enumerate(queue.split(", "))]
+        last = [each.name for each in made if each.root.endswith(mine)][-1]
+        answer = ouroboros.must_wait(made, last, rule, alone)
+        assert answer == wanted, f"{what}: {answer}"
+
+
+def room_on_the_card(p):
+    """What is lacking, with made-up numbers of the computer."""
+    rule = ouroboros.understand("[turns.game]").turns["game"]
+    limit, one = SimpleNamespace(card_memory=90), [SimpleNamespace(builds=True)]
+    before = ouroboros.card, ouroboros.memory, ouroboros.processor
+    try:
+        ouroboros.memory, ouroboros.processor = lambda: (32, 50), lambda: 50
+        for what, card, needs, queue, since, wanted in [
+            ("Room", (50, 3, 16), 11, [], 99, None), ("Too much of it is in use", (50, 6, 16), 11, [], 99, "is full: 6 of 16 GB are in use, 11 more"),
+            ("A small one has room there", (50, 6, 16), 3, [], 99, None), ("It has much to do", (90, 3, 16), 3, [], 99, "graphics card is busy: 90 %"),
+            ("Nobody says anything about a card", None, 11, [], 99, None), ("The last start does not show yet", (50, 3, 16), 3, one, 5, "just started"),
+            ("But it does not matter once that one is gone", (50, 3, 16), 3, [], 5, None)]:
+            ouroboros.card = lambda: card
+            answer = ouroboros.lacks(queue, rule, limit, needs, since)
+            assert wanted in answer if wanted else answer is None, f"{what}: {answer}"
+        ouroboros.card, ouroboros.processor = lambda: None, lambda: 95
+        assert "the processor is busy" in ouroboros.lacks([], rule, limit, 0, 99)
+    finally:
+        ouroboros.card, ouroboros.memory, ouroboros.processor = before
+
+
+GAME = "[turns.game]\nat_most = 1\nseconds = 0\nfree_gb = 0\nload = 100\ncard_load = 100\n[limit]\nprocessor = 50\n"
+LATE = GAME.replace("free_gb = 0", "free_gb = 99999\npatience = 0.05")
+COUNT = """
+import ctypes, os
+if os.name == 'nt':
+    windows, mine, there = ctypes.WinDLL('kernel32'), ctypes.c_size_t(), ctypes.c_size_t()
+    windows.GetCurrentProcess.restype = ctypes.c_void_p
+    windows.GetProcessAffinityMask(ctypes.c_void_p(windows.GetCurrentProcess()), ctypes.byref(mine), ctypes.byref(there))
+    print('THREADS', mine.value.bit_count(), there.value.bit_count())
+elif hasattr(os, 'sched_getaffinity'):
+    print('THREADS', len(os.sched_getaffinity(0)), os.cpu_count())
+"""
+
+
+def turn_for_a_program(p):
+    """One after the other, with the words and the exit code of the program, on some of the threads only. Too long ends it. Names that are not there are said."""
+    def start(who, *words, options=()):
+        before = set(folder.glob("*-*"))
+        process = p.start("turn", "game", "--as", who, *options, "--", "python", "-u", "-c", *words, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        p.until(lambda: set(folder.glob("*-*")) - before)
+        return process
+    folder = p.tickets / "turns/game"
+    one, two = start("one", SLEEP, "4"), start("two", SLEEP, "1")
+    p.until(lambda: "has the turn for" in p.queue("status")[1])
+    shown = p.queue("status")[1]
+    said, ((_, one_ends), (two_starts, _)) = times([one, two])
+    assert two_starts >= one_ends and "Waiting for the turn game: one has the turn." in said[1], said
+    assert "GAME" in shown and "one" in shown and "waits for" in shown, shown
+    code, said = p.queue("turn", "game", "--", "python", "-c", COUNT + "\nraise SystemExit(7)")
+    assert code == 7, said
+    if "THREADS" in said:
+        some, there = map(int, said.split("THREADS")[1].split()[:2])
+        assert there == 1 or some <= there / 2, said
+    code, said = p.queue("turn", "game", "--minutes", "0.05", "--", "python", "-c", "import time; time.sleep(60)")
+    assert code == 1 and "Not done after" in said, said
+    inner = [sys.executable, str(p.main / p.program), "turn", "game", "--", "python", "-c", "raise SystemExit(5)"]
+    assert p.queue("turn", "game", "--", *inner)[0] == 5, "a turn in a turn waits for itself"
+    assert "There are: game." in p.queue("turn", "film", "--", "x")[1]
+    outside = p.start("turn", "game", "--as", "outside", "--", "python", "-c", "print('ran')", at=p.folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert "ran" in outside.communicate(timeout=60)[0]
+    assert not list(folder.glob("*-*")), "a ticket is left"
+
+
+def turn_that_is_held(p):
+    """For scripts that start the program themselves: until their input ends, or the process they name, and never longer than it may take."""
+    folder = p.tickets / "turns/game"
+
+    def hold(who, *options):
+        process = p.start("turn", "game", "--hold", "--as", who, *options, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        line = process.stdout.readline()
+        while line and line != "TURN\n":
+            line = process.stdout.readline()
+        assert line, "it never had the turn"
+        return process
+    one = hold("one")
+    waits = p.start("turn", "game", "--hold", "--as", "two", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p.until(lambda: len(list(folder.glob("*-*"))) == 2)
+    waits.stdin.close()
+    assert waits.wait(20) == 1 and "TURN\n" not in waits.stdout.read(), "who has gone gets no turn"
+    one.stdin.close()
+    assert one.wait(20) == 0
+    program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **QUIET)
+    two = hold("two")
+    two.stdin.write(f"{program.pid}\n")
+    two.stdin.close()
+    time.sleep(2)
+    assert two.poll() is None and list(folder.glob("*-*")), "it lasts as long as the program"
+    kill(program.pid)
+    assert two.wait(20) == 0
+    long = hold("long", "--minutes", "0.03")
+    assert long.wait(20) == 0 and "The turn is over" in long.stdout.read()
+    assert not list(folder.glob("*-*")), "a ticket is left"
+
+
+def goes_on_without_room(p):
+    """Something that knows no turns fills the computer: after a while the next one goes on, but alone."""
+    code, said = p.queue("turn", "game", "--", "python", "-c", "print('ran')")
+    assert code == 0 and "memory is short" in said and "so it goes on all the same, alone" in said and "ran" in said, said
+
+
+turn_for_a_program.project = turn_that_is_held.project = {"files": {"a": "a\n", "ouroboros.toml": GAME}}
+goes_on_without_room.project = {"files": {"a": "a\n", "ouroboros.toml": LATE}}
+
+CASES = [whose_turn, in_order, with_room, ends_with_its_program, answers_like_the_command, shown_apart_from_landings,
+         who_must_wait, room_on_the_card, turn_for_a_program, turn_that_is_held, goes_on_without_room]
 
 if __name__ == "__main__":
     sys.exit(play_all(CASES))

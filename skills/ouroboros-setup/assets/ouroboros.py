@@ -9,6 +9,7 @@
     python ouroboros.py not-uploaded                what is on main and not uploaded
     python ouroboros.py start                       go on after the queue was stopped. hand-in and wait do it too
     python ouroboros.py build [--small] [-- ...]    build this checkout when it is its turn, or run the command after --
+    python ouroboros.py turn <name> -- ...          run a heavy program when it is its turn, such as a game: [turns.<name>] in the settings
     python ouroboros.py init                        write the settings file ouroboros.toml, to be filled in
     python ouroboros.py settings [file]             whether ouroboros.toml is right, and what it says. Or another file, before it is in its place
 
@@ -31,6 +32,7 @@ import ctypes
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -48,7 +50,7 @@ if sys.version_info < (3, 12):
     sys.exit("Ouroboros needs Python 3.12 or newer.")
 import tomllib
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MINUTE = 60
 AGAIN = 5 * MINUTE      # until a branch is tried again that could not land through no fault of its own
 WINDOWS = os.name == "nt"
@@ -185,6 +187,15 @@ def rules_for_builds(value, where):
                    big=(big, big({}, "")), small=(small, small({}, "")))
 
 
+def rules_for_a_turn(value, where):
+    return a_table(value, where, at_most=(a_count, 1), minutes=(a_number, 30), patience=(a_number, 10), seconds=(a_number, 20), free_gb=(a_number, 4),
+                   load=(a_number, 90), card_gb=(a_number, 0), card_load=(a_number, 75))
+
+
+def a_limit(value, where):
+    return a_table(value, where, processor=(a_number, 100), card_memory=(a_number, 90))
+
+
 def many(kind):
     def read(value, where):
         return [kind(each, f"{where}[{place}]" if isinstance(value, list) else where) for place, each in enumerate(value if isinstance(value, list) else [value], 1)]
@@ -200,7 +211,10 @@ def understand(content, where=FILE):
     try:
         found = a_table(value, "", main=(a_text, None), build=(a_build, None), test=(many(a_test), []), generated=(many(generated_files), []), no_build=(some_texts, []),
                         no_title=(some_texts, ["docs/", "doc/", "tests/", "test/", "README*", "CHANGELOG*"]), slow_while=(some_texts, []), at_once=(a_count, 4),
-                        environment=(table_of(a_text), {}), builds=(rules_for_builds, rules_for_builds({}, "builds")))
+                        environment=(table_of(a_text), {}), builds=(rules_for_builds, rules_for_builds({}, "builds")),
+                        limit=(a_limit, a_limit({}, "limit")), turns=(table_of(rules_for_a_turn), {}))
+        if strange := [name for name in found.turns if not re.fullmatch(r"\w+", name)]:
+            raise Wrong(f"turns.{strange[0]}: the name of a turn is one word.")
         names_ = [one.name for one in found.test]
         if len(set(names_)) < len(names_):
             raise Wrong("Two tests have the same name.")
@@ -273,9 +287,12 @@ def one_line(commit):
     return git("log", "-1", "--format=%h %s", commit, at=COMMON)
 
 
-def find_places():
+def find_places(anywhere=False):
+    """With anywhere: outside of every project it is the one that this program lies in."""
     global COMMON, MAIN, HOME, CACHE, PLACE, WORK, SKETCH, BRANCH, REF, PROGRAM, CALL
     found = try_git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if found.returncode and anywhere:
+        found = try_git("rev-parse", "--path-format=absolute", "--git-common-dir", at=Path(__file__).resolve().parent)
     if found.returncode:
         sys.exit("This is no folder of a git project.")
     COMMON = Path(found.stdout.strip()).resolve()
@@ -551,6 +568,38 @@ def processor():
     return 100 - 100 * idle / max(1, kernel + user)
 
 
+def card():
+    """The graphics card: how busy it is in percent, and how many GB of its memory are in use and there are. None if nobody says it."""
+    with contextlib.suppress(OSError, ValueError, IndexError, subprocess.SubprocessError):
+        said = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                              capture_output=True, text=True, timeout=20, **QUIET).stdout
+        busy, used, there = (float(each) for each in said.splitlines()[0].split(","))
+        return busy, used / 1024, there / 1024
+    return None
+
+
+def leave_room(percent):
+    """From here on this program and all that it starts keep to so many percent of the processor. They get only some of its threads, always the
+    same ones: so all who keep to it do so together, however many they are, and the others are free for whoever sits at the computer."""
+    if percent >= 100:
+        return
+    if WINDOWS:
+        windows = ctypes.WinDLL("kernel32", use_last_error=True)
+        windows.GetCurrentProcess.restype = ctypes.c_void_p
+        me, mine, there = ctypes.c_void_p(windows.GetCurrentProcess()), ctypes.c_size_t(), ctypes.c_size_t()
+        if windows.GetProcessAffinityMask(me, ctypes.byref(mine), ctypes.byref(there)) and (rest := mine.value & sum(1 << each for each in shared_threads(there.value.bit_count(), percent))):
+            windows.SetProcessAffinityMask(me, ctypes.c_size_t(rest))
+    elif hasattr(os, "sched_setaffinity"):
+        if rest := os.sched_getaffinity(0) & shared_threads(os.cpu_count() or 1, percent):
+            os.sched_setaffinity(0, rest)
+
+
+def shared_threads(count, percent):
+    """Those that stay free are spread out, as some processors have fast and slow cores next to each other."""
+    free = min(count - 1, math.ceil(count * (100 - percent) / 100 - 1e-9))
+    return {each for each in range(count) if (each + 1) * free // count == each * free // count}
+
+
 def shortage():
     """What builds lack at the moment, in a few words, or None. The same limits as in the panel."""
     free, reserved = memory()
@@ -795,9 +844,9 @@ def take_turn(checkout, kind, settings, tell, asker=None):
         raise
 
 
-def start_turn(held, mine, turn, folder, rules):
-    """One start at a time, so two never take the same place. Looks again whether it is still the turn, and lets a moment pass between two
-    starts: some build tools do not bear to be started twice in the same one."""
+@contextlib.contextmanager
+def one_start(folder):
+    """One start at a time, so two never take the same place. In it: the file whose time is that of the last start."""
     while True:
         try:
             last = open_alone(folder / "start/last", ticket=False)
@@ -805,6 +854,22 @@ def start_turn(held, mine, turn, folder, rules):
         except OSError:
             time.sleep(0.1)
     try:
+        yield last
+    finally:
+        last.close()
+
+
+def begins(held, last):
+    held.write(f"|{int(time.time())}")
+    last.truncate(0)
+    last.seek(0)
+    last.write(b"\x01")
+
+
+def start_turn(held, mine, turn, folder, rules):
+    """Looks again whether it is still the turn, and lets a moment pass between two starts: some build tools do not bear to be started twice
+    in the same one."""
+    with one_start(folder) as last:
         used, left = last.seek(0, 2), rules.gap - since_start(folder)
         if turn != "yes" and used and left > 0:     # somebody else has just started: is there still room?
             return False
@@ -812,13 +877,8 @@ def start_turn(held, mine, turn, folder, rules):
             return False
         if used and 0 < left <= rules.gap:
             time.sleep(left)
-        held.write(f"|{int(time.time())}")
-        last.truncate(0)
-        last.seek(0)
-        last.write(b"\x01")
+        begins(held, last)
         return True
-    finally:
-        last.close()
 
 
 def build(small, asker, words):
@@ -831,6 +891,8 @@ def build(small, asker, words):
     if same(os.environ.get("OUROBOROS_TURN", ""), str(top)):        # a landing or this very command has asked already
         return launch(run, **options).wait()
     kind = "landing" if same(str(top)[:len(str(PLACE)) + 1], f"{PLACE}{os.sep}") else "small" if small else "big"
+    if kind == "landing" or not same(str(top), str(MAIN)):
+        leave_room(settings.limit.processor)
     try:
         held = take_turn(top, kind, settings, lambda line: print(line, flush=True), asker or os.getppid())
     except Gone:
@@ -845,6 +907,166 @@ def build(small, asker, words):
         finally:
             leash.close()
             process.wait()
+
+
+# ---------------------------------------------------------------- Turns for other heavy programs
+#
+# Such as games that draw, and whatever else needs the graphics card. Each kind has a name, rules in the settings, and tickets like those of
+# the builds in a folder of its own; in place of small or big they say how many GB of the card's memory the program needs. The order is strict:
+# whoever needs much is not overtaken by those who need little, or it would never find room.
+
+
+def turn_folder(settings, name):
+    return ticket_folder(settings) / "turns" / name
+
+
+def must_wait(queue, mine, rule, alone):
+    """Why it is not the turn of this ticket, in a few words, or None. With alone nobody starts beside another one."""
+    me = next((each for each in queue if each.name == mine), None)
+    if not me:
+        return "its ticket is gone"
+    before = [each for each in queue if each.name < mine]
+    if any(same(each.root, me.root) for each in before):
+        return "this checkout has a turn already"
+    if ahead := [each for each in before if not each.builds and not any(other.name < each.name and same(other.root, each.root) for other in before)]:
+        return f"{len(ahead)} waiting before this one"
+    running = [name_of_build(each) for each in queue if each.builds]
+    if len(running) >= (1 if alone else rule.at_most):
+        return f"{' and '.join(running)} {'has' if len(running) == 1 else 'have'} the turn"
+    return None
+
+
+def lacks(queue, rule, limit, needs, since):
+    """What the computer lacks for one more, in a few words, or None."""
+    if any(each.builds for each in queue) and since < rule.seconds:
+        return "another one has just started"
+    if (free := memory()[0]) < rule.free_gb:
+        return f"memory is short: {free:.0f} GB are free, {rule.free_gb:g} are needed"
+    if has := card():
+        busy, used, there = has
+        if needs and used + needs > there * limit.card_memory / 100:
+            return f"the graphics card is full: {used:.0f} of {there:.0f} GB are in use, {needs:g} more are needed"
+        if busy > rule.card_load:
+            return f"the graphics card is busy: {busy:.0f} %"
+    return f"the processor is busy: {load:.0f} %" if (load := processor()) > rule.load else None
+
+
+def wait_for_turn(name, settings, who, needs, gone, tell):
+    """Returns the ticket: closing it ends the turn. Whoever is the next one, and finds no room for as long as the rule has patience, goes on as soon
+    as no other one runs: what fills the computer then does not know these turns, and may stay for hours."""
+    folder, rule = turn_folder(settings, name), settings.turns[name]
+    (folder / "start").mkdir(parents=True, exist_ok=True)
+    mine = f"{time.time_ns() // 100 + EPOCH:019}-{os.getpid()}"
+    held = Ticket(folder / mine)
+    try:
+        held.write(f"{who}|False|{time.strftime('%H:%M')}|{needs:g}")
+        first, good, told, at, alone, looked = None, 0, None, 0, False, 0
+        while True:
+            if gone():
+                raise Gone
+            if time.time() - looked > 10:       # it takes a second
+                alone, looked = is_wanted_elsewhere(settings.slow_while), time.time()
+            queue = tickets(folder, clear=True)
+            why, late = must_wait(queue, mine, rule, alone), False
+            if why:
+                good = 0
+            else:
+                first = first or time.time()
+                why = lacks(queue, rule, settings.limit, needs, since_start(folder))
+                good = 0 if why else good + 1       # twice in a row, as the load jumps
+                late = why and time.time() - first >= rule.patience * MINUTE and not any(each.builds for each in queue)
+                if good >= 2 or late:
+                    with one_start(folder) as last:
+                        if not must_wait(tickets(folder, clear=True), mine, rule, alone):
+                            begins(held, last)
+                            if late:
+                                tell(f"No room for {rule.patience:g} minutes, so it goes on all the same, alone: {why}.")
+                            return held
+            kind = re.sub(r"\d+", "", why or "")
+            if why and (kind != told or time.time() - at > MINUTE):
+                longest = f" At the latest after {rule.patience:g} minutes, if no other one runs." if first else ""
+                tell(f"Waiting for the turn {name}: {why}.{longest}")
+                told, at = kind, time.time()
+            time.sleep(1)
+    except BaseException:
+        held.close()
+        raise
+
+
+class Listener:
+    """For --hold: the program that asked speaks through our input. A line with a process id means that the turn lasts until that one has ended."""
+
+    def __init__(self):
+        self.ended, self.process = False, None
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def listen(self):
+        with contextlib.suppress(OSError, ValueError):
+            while line := os.read(0, 100):
+                if found := re.search(rb"\d+", line):
+                    self.process = int(found[0])
+        self.ended = True
+
+    def gone(self):
+        return not is_running(self.process) if self.process else self.ended
+
+
+def turn(name, words, hold, asker, who, needs, minutes):
+    """Runs a command when it is its turn and returns its exit code. With hold: says TURN, and keeps the turn for whoever has asked."""
+    settings = settings_here()
+    if name not in settings.turns:
+        sys.exit(f"{FILE} has no turn of this name." + (f" There are: {', '.join(settings.turns)}." if settings.turns else " It would be a table [turns.name]."))
+    if bool(words) == hold:
+        sys.exit("Either a command after --, or --hold.")
+    rule, listener = settings.turns[name], Listener() if hold else None
+    who, needs, minutes = re.sub(r"[|\s]+", " ", who or str(checkout_here())), rule.card_gb if needs is None else needs, rule.minutes if minutes is None else minutes
+    leave_room(settings.limit.processor)
+    has = [each for each in os.environ.get("OUROBOROS_TURNS", "").split(",") if each]
+
+    def gone():
+        # Whoever has named a process may go.
+        return not (listener and listener.process) and bool(asker) and not is_running(asker) or bool(listener) and listener.gone()
+
+    def tell(line):
+        with contextlib.suppress(OSError):
+            print(line, flush=True)
+
+    try:        # within a turn of that name nobody asks for another one
+        held = contextlib.nullcontext() if name in has else contextlib.closing(wait_for_turn(name, settings, who, needs, gone, tell))
+    except Gone:
+        return 1
+    with held:
+        end = time.time() + minutes * MINUTE
+        if hold:
+            tell("TURN")
+            while not gone() and time.time() < end:
+                time.sleep(0.5)
+            if not gone():
+                tell(f"The turn is over after {minutes:g} minutes.")
+            return 0
+        process = launch(words, False, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, env={**os.environ, "OUROBOROS_TURNS": ",".join([*has, name])})
+        leash = Leash(process)
+        try:
+            return process.wait(max(1, end - time.time()))
+        except subprocess.TimeoutExpired:
+            tell(f"Not done after {minutes:g} minutes, so it was ended.")
+            return 1
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            leash.close()
+            process.wait()
+
+
+def turns():
+    """For status: of each kind the name, who has the turn or waits for it, and why the first one waits."""
+    settings, found = settings_of_main(), []
+    for name, rule in settings.turns.items():
+        queue = tickets(folder := turn_folder(settings, name))
+        first = next((each for each in queue if not each.builds and not must_wait(queue, each.name, rule, False)), None)
+        why = first and (lacks(queue, rule, settings.limit, float(first.kind or 0), since_start(folder)) or "it is the next one")
+        found += [(name, queue, why)] if queue else []
+    return found
 
 
 # ---------------------------------------------------------------- The commits that become main
@@ -1347,6 +1569,7 @@ def run():
         with Lock("state"):
             tidy_up()
         prepare()
+        leave_room(settings_of_main().limit.processor)
         while True:
             with Lock("state"):
                 entries = waiting()
@@ -1475,12 +1698,27 @@ def name_of_build(one):
     return "main checkout" if one.main else re.split(r"[\\/]", one.root)[-1]
 
 
+def picture_of_turns(kinds):
+    yellow, lines = colors()[2], []
+    for name, queue, why in kinds:
+        lines.append("")
+        waiting_ = 0
+        for place, one in enumerate(sorted(queue, key=lambda each: not each.builds)):
+            waiting_ += not one.builds
+            state = f"has the turn for {clock(time.time() - one.began)}" if one.builds else f"waits for {clock(time.time() - one.asked)}"
+            head = yellow("now  ") if one.builds else f"{waiting_:<5}"
+            lines.append(fit(name.upper() if place == 0 else "", 9) + head + fit(name_of_build(one), 25) + state)
+            if waiting_ == 1 and not one.builds and why:
+                lines.append(" " * 14 + fit(why, WIDE - 14).rstrip())
+    return lines
+
+
 def how_many(building):
     now = sum(each.builds for each in building)
     return ", ".join([f"{now} building"] * bool(now) + [f"{len(building) - now} waiting to build"] * (len(building) > now))
 
 
-def picture(status, building=(), lack=None):
+def picture(status, building=(), lack=None, kinds=()):
     """The lines that status prints, made from nothing but status.json and the tickets of the builds."""
     green, red, yellow = colors()
     left = status["not_uploaded"]
@@ -1514,7 +1752,7 @@ def picture(status, building=(), lack=None):
             if entry["held"]:
                 again = f"at {time.strftime('%H:%M', time.localtime(entry['again']))}" if entry["again"] > time.time() else "next"
                 lines += textwrap.wrap(fit(f"tried again {again}: {entry['held']}", 400).rstrip(), WIDE, initial_indent=" " * 12, subsequent_indent=" " * 12)
-    lines += picture_of_builds(building, lack)
+    lines += picture_of_builds(building, lack) + picture_of_turns(kinds)
     for number, old in enumerate(status["results"][:8]):
         if number == 0:
             lines.append("")
@@ -1621,7 +1859,7 @@ def show(as_json):
     write_status()      # main may have moved or been uploaded since
     status = read_json(HOME / "status.json")
     building = [] if as_json else builds()
-    print(json.dumps(status, indent=1) if as_json else "\n".join(picture(status, building, shortage() if building else None)))
+    print(json.dumps(status, indent=1) if as_json else "\n".join(picture(status, building, shortage() if building else None, turns())))
     return 0
 
 
@@ -1671,19 +1909,23 @@ def show_settings(file):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["hand-in", "status", "take-out", "wait", "follow", "not-uploaded", "start", "run", "build", "init", "settings"])
+    parser.add_argument("command", choices=["hand-in", "status", "take-out", "wait", "follow", "not-uploaded", "start", "run", "build", "turn", "init", "settings"])
     parser.add_argument("branch", nargs="?")
     parser.add_argument("--wait", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--title", help="for hand-in: one plain sentence about what it brings")
     parser.add_argument("--small", action="store_true", help="for build: only a few files, so it may go before big ones")
-    parser.add_argument("--for", dest="asker", type=int, metavar="PID", help="for build: the program that asks. Nobody waits for a turn any more once it has ended")
+    parser.add_argument("--for", dest="asker", type=int, metavar="PID", help="for build and turn: the program that asks. Nobody waits for a turn any more once it has ended")
+    parser.add_argument("--hold", action="store_true", help="for turn: in place of a command. It says TURN, and the turn lasts until its input ends, or the process whose id is written to it")
+    parser.add_argument("--as", dest="who", help="for turn: who it is for, if not this checkout. Each has one turn at a time")
+    parser.add_argument("--card-gb", type=float, help="for turn: how much memory of the graphics card it needs")
+    parser.add_argument("--minutes", type=float, help="for turn: the longest it may take")
     parser.add_argument("--version", action="version", version=VERSION)
     said = sys.argv[1:]
     cut = said.index("--") if "--" in said else len(said)
     chosen, words = parser.parse_args(said[:cut]), said[cut + 1:]
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    find_places()
+    find_places(chosen.command == "turn")
     try:
         if chosen.command == "hand-in":
             return hand_in(this_branch(chosen.branch), chosen.wait, chosen.title)
@@ -1695,6 +1937,8 @@ def main():
             return show_settings(chosen.branch)
         if chosen.command == "build":
             return build(chosen.small, chosen.asker, words)
+        if chosen.command == "turn":
+            return turn(chosen.branch or "", words, chosen.hold, chosen.asker, chosen.who, chosen.card_gb, chosen.minutes)
         return {"follow": follow, "not-uploaded": not_uploaded, "start": start, "run": run, "init": init}[chosen.command]()
     except Wrong as problem:
         sys.exit(str(problem))

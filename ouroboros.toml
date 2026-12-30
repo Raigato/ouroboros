@@ -2,6 +2,9 @@
 main = "main"
 no_build = ["preview/", "docs/pictures/"]
 
+[limit]
+processor = 85
+
 [[test]]
 name = "settings"
 run = ["python", "tests/check_settings.py"]
