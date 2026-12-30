@@ -16,6 +16,8 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+/* It scrolls by wheel, touch and keys, without a bar. */
+html { scrollbar-width: none; }
 body {
   margin: 0;
   padding: 14px 14px 24px;
