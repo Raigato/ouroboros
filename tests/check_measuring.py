@@ -212,6 +212,7 @@ print("\\n".join(queue.picture(queue.read_json(queue.HOME / "status.json"))))
     check(lines[:2] == ["['tool', 'game', 'mixed']", "['the queue itself', None, None]"],
           f"A branch goes first that changes the named files and at most docs and tests besides, not one with other work: {lines[:2]}")
     check(any("goes first: the queue itself" in line for line in lines), "and status says why")
+    check(queue.read_json(lock_folder / "about.json")["first"] == "the queue itself", "The panel can read why, too")
     look = "import os, glob; print('TICKET', *[open(f).read() for f in glob.glob(os.environ['LOCALAPPDATA'] + '/ouroboros/builds/{}*-*')])"
     for name, wanted in (("game", False), ("mixed", False), ("tool", True)):
         folder = WORK / f"worker_{name}"

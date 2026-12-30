@@ -7,7 +7,7 @@ In the folder `ouroboros` of the common git folder, `.git/ouroboros` of the main
 | File | What is in it |
 |---|---|
 | `status.json` | what there is to show, see below. Written anew at each change, and every two seconds while something lands |
-| `about.json` | `call`: how the program is called in the project; `tickets`: the folder of the build tickets; `turns`: `name`, `title` and `about` of each kind of [turn](settings.md#turnsname), the last two as in the settings or null; `main`; `version` |
+| `about.json` | `call`: how the program is called in the project; `tickets`: the folder of the build tickets; `turns`: `name`, `title` and `about` of each kind of [turn](settings.md#turnsname), the last two as in the settings or null; `first`: why some work [goes first](settings.md#first), or null if the settings name none; `main`; `version` |
 | `runner.log` | what the queue did, with times |
 | `logs/` | what the commands of each landing said. The last 60 |
 | `history.jsonl` | how every branch ended |

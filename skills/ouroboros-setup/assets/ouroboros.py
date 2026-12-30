@@ -566,6 +566,7 @@ def write_status():
     took = [old["seconds"] for old in ended if old["state"] == "landed" and old.get("tip") and old["seconds"]][:10]
     settings = settings_of_main()
     about = {"call": CALL, "tickets": str(ticket_folder(settings)), "main": BRANCH, "version": VERSION,
+             "first": settings.first.why if settings.first.files else None,
              "turns": [{"name": name, "title": rule.title, "about": rule.about} for name, rule in settings.turns.items()]}
     if read_json(HOME / "about.json") != about:        # where the panel finds the rest
         write_json(HOME / "about.json", about)
