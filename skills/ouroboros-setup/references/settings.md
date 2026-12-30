@@ -107,13 +107,14 @@ A script that starts heavy programs without the queue can put itself under the l
 
 ## `[turns.<name>]`
 
-Turns for other heavy programs, such as a game that draws or a tool that needs the whole graphics card. Give each kind a name, for example `[turns.game]`, and run it with `python ouroboros.py turn game -- the-program its-arguments`. It waits, runs the program at a low priority, and ends with its exit code. The order is strict, so that nobody has to wait for ever, and each worktree has one turn at a time. `status` shows who is running, who waits, and why.
+Turns for other heavy programs, such as a game that draws or a tool that needs the whole graphics card. Give each kind a name, for example `[turns.game]`, and run it with `python ouroboros.py turn game -- the-program its-arguments`. It waits, runs the program at a low priority, and ends with its exit code. The order is strict, so that nobody has to wait for ever; only a big program may be passed, and not for long: `pass_big`. Each worktree has one turn at a time. `status` shows who is running, who waits, and why.
 
 | Setting | Usual | What it says |
 |---|---|---|
 | `at_most` | 1 | how many at once. While a program of `slow_while` runs, never more than one |
 | `big_gb` | | from how many GB of the card's memory on a program counts as big. The last of the places is then only for small ones: with `at_most = 3`, a big one starts beside one other at most. Also, as long as the card shows less than the running ones have said they need, what they have said counts, as some take their memory only a minute after their start. Without it all are alike |
 | `at_most_big` | 1 | how many big ones at once. Only together with `big_gb` |
+| `pass_big` | 5 | minutes. While a big one is the first to wait, and cannot start because of the last place, another big one or the memory of the card, small ones may start before it, in their own order. After so long nobody does, so the places empty until it has room. 0: never. A small one is never passed. Only together with `big_gb` |
 | `minutes` | 30 | after that the turn is over, and a program that was started by `turn` is ended |
 | `patience` | 10 | minutes. If the next one finds no room for so long, it goes on all the same, as soon as no other one runs |
 | `card_gb` | 0 | how much memory of the graphics card one needs |

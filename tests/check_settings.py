@@ -68,6 +68,7 @@ refused("[[test]]\nrun = 'a'\nlisted = '(x)'", "belong together", "Half of a pai
 refused("[[test]]\nrun = 'a'\n[test.groups]\na = ['x']", "{tests}", "Groups that the command does not know")
 refused("[[test]]\nrun = 'a'\n[[test]]\nrun = 'b'", "same name", "Two tests of one name")
 refused("[turns.game]\nat_most_big = 1", "needs big_gb", "How many big ones, but not what is big")
+refused("[turns.game]\npass_big = 0", "needs big_gb", "How long a big one may be passed, but not what is big")
 refused("main = ", "cannot be read", "No TOML")
 refused("build = []", "build.run", "An empty command")
 

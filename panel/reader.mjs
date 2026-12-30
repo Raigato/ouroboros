@@ -43,9 +43,15 @@ export async function readAbout(folder) {
   return { call: said(about?.call), tickets, turns }
 }
 
-/** The kinds of turns that somebody has or waits for, each with its tickets. */
+/** The kinds of turns that somebody has or waits for, each with its tickets, and why the first one waits: it writes that down itself, for its ticket. */
 export async function readTurns({ tickets, turns }) {
-  const found = await Promise.all((tickets ? turns : []).map(async (each) => ({ ...each, tickets: await readBuilds(path.join(tickets, 'turns', each.name)) })))
+  const found = await Promise.all((tickets ? turns : []).map(async (each) => {
+    const folder = path.join(tickets, 'turns', each.name)
+    const said = await readFile(path.join(folder, 'start', 'why'), 'utf8').then(JSON.parse).catch(() => null)
+    const all = await readBuilds(folder)
+    const waits = all.some((one) => !one.builds && one.ticket === said?.ticket)
+    return { ...each, tickets: all, why: waits && typeof said.why === 'string' ? said.why : null }
+  }))
   return found.filter((each) => each.tickets.length)
 }
 
@@ -62,7 +68,7 @@ export async function readBuilds(folder) {
     const main = isMain === 'True'
     const others = found.filter((each) => !each.main)
     found.push({
-      root, main, kind: kind ?? null,
+      ticket: name, root, main, kind: kind ?? null,
       asked: Number(ticks.slice(0, -7)) - 62135596800,
       began: began ? Number(began) : null,
       // One without a kind does not say whether it builds, but it follows from the order.

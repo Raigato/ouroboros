@@ -102,7 +102,7 @@ export function buildsOf(all, time, lack = null) {
 /** The turns for other programs, of each kind who has one and who waits, in the order they get it. Whoever waits several times is one entry
  *  with its number, as only the first one counts in the order; and while the same one has a turn, the others go first. */
 export function turnsOf(kinds, time) {
-  return kinds.map(({ name, title, about, tickets }) => {
+  return kinds.map(({ name, title, about, tickets, why = null }) => {
     const who = (each) => ({ name: each.main ? 'Main checkout' : each.name, worker: each.worker })
     const has = tickets.filter((each) => each.has)
     const waiting = tickets.filter((each) => !each.has)
@@ -119,6 +119,7 @@ export function turnsOf(kinds, time) {
       about: about ?? 'Programs that take turns, so that the computer has room for each.',
       now: has.map((each) => ({ ...who(each), since: `for ${clock(time - (each.began ?? each.asked))}`, waited: waitedBefore(each) })),
       next: [...next.values()].sort((a, b) => busy.has(a.name) - busy.has(b.name)),
+      why,
       waiting: waiting.length
     }
   })

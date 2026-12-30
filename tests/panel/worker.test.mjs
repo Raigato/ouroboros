@@ -240,3 +240,22 @@ test('reads the turns for other programs, with the words of the settings, and na
   await writeFile(path.join(queue, 'about.json'), JSON.stringify({ tickets, turns: [{ name: 'film', title: null, about: null }, { name: 'game', title: 'Test games', about: 'They draw.' }, { name: '..' }] }))
   assert.deepEqual((await worker.request('status.get')).turns.map(({ name, title, about }) => [name, title, about]), [['game', 'Test games', 'They draw.']])
 })
+
+test('says why the first one waits, by the ticket it is about, and not if that could name another project', async () => {
+  const folder = path.join(tickets, 'turns', 'game')
+  await mkdir(path.join(folder, 'start'), { recursive: true })
+  await another('second', status({}))
+  const name = (second) => `0${1_798_629_000 + second + 62_135_596_800}0000000-${process.pid}`
+  const why = async () => (await worker.request('status.get')).turns[0].why
+  await writeFile(path.join(folder, name(1)), 'Pictures|False|12:11|9')
+  await writeFile(path.join(folder, 'start', 'why'), JSON.stringify({ ticket: name(1), why: 'it is big' }))
+  await write(status({}))
+  await start()
+  await writeFile(path.join(queue, 'about.json'), JSON.stringify({ tickets }))
+  assert.equal(await why(), 'it is big')
+  await writeFile(path.join(folder, 'start', 'why'), JSON.stringify({ ticket: name(0), why: 'it is big' }))
+  assert.equal(await why(), null, 'it is about one that has gone')
+  await writeFile(path.join(folder, 'start', 'why'), JSON.stringify({ ticket: name(1), why: 'it is big' }))
+  await writeFile(path.join(folder, name(2)), `${path.join(root, 'second')}|False|12:12|3`)
+  assert.equal(await why(), null, 'somebody of another project is there')
+})

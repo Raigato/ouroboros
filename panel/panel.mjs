@@ -121,9 +121,9 @@ function row(where, place, { name, worker, since, waited, small, times }) {
 }
 
 function turns(kinds) {
-  return kinds.map(({ name, title, about, now, next }) => `<div class="kind"><h2>${safe(title)}</h2><p class="quiet">${safe(about)}</p>${
+  return kinds.map(({ name, title, about, now, next, why }) => `<div class="kind"><h2>${safe(title)}</h2><p class="quiet">${safe(about)}</p>${
     now.length ? `<h3>Running now</h3><ul>${now.map((each) => row(`turn-${name}`, 0, each)).join('')}</ul>` : ''}${
-    next.length ? `<h3>Waiting for a turn</h3><ol>${next.map((each, at) => row(`turn-${name}`, at + 1, each)).join('')}</ol>` : ''}</div>`).join('')
+    next.length ? `<h3>Waiting for a turn</h3>${why ? `<p class="why">The first one waits: ${safe(why)}.</p>` : ''}<ol>${next.map((each, at) => row(`turn-${name}`, at + 1, each)).join('')}</ol>` : ''}</div>`).join('')
 }
 
 function builds({ now, next, text, lack }) {

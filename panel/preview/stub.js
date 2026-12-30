@@ -37,7 +37,7 @@ const BUILDS = {
   both: [build('shop-1a2b3c4d', 79, 79, 'landing'), build('faster-lists', 560, 131), build('winter-sale', 320, null)]
 }
 const turn = (name, asked, began, worker = name) => ({ name, worker, main: false, asked: T - asked, began: began === null ? null : T - began, has: began !== null })
-const FILMS = { name: 'film', title: 'Films and pictures', about: 'Programs that draw on the graphics card. Two at most, so that it stays free for you.', tickets: [
+const FILMS = { name: 'film', title: 'Films and pictures', about: 'Programs that draw on the graphics card. Two at most, so that it stays free for you.', why: 'the graphics card is full: 9 of 16 GB are in use, 9 more are needed; small ones may pass it until 14:20', tickets: [
   turn('The picture maker', 520, 95, null), turn('winter-sale', 500, null), turn('The picture maker', 470, null, null), turn('night-colours', 410, null), turn('The picture maker', 390, null, null),
   turn('user-names', 300, null), turn('The picture maker', 120, null, null), turn('order-forms', 65, null)] }
 BUILDS.turns = BUILDS.both

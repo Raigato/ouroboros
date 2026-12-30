@@ -95,6 +95,7 @@ test('turns for other programs: in the order they get it, and one entry for whoe
   assert.deepEqual(view.now, [{ name: 'Pictures', worker: null, since: 'for 1:05', waited: 'waited 7 min before' }])
   assert.deepEqual(view.next, [{ name: 'x', worker: 'x', since: '5:00', times: 2 }, { name: 'Main checkout', worker: null, since: '0:30', times: 1 }, { name: 'Pictures', worker: null, since: '6:40', times: 2 }])
   assert.equal(turnsOf([{ ...kind, title: 'Test games' }], T)[0].title, 'Test games')
+  assert.deepEqual([view.why, turnsOf([{ ...kind, why: 'it is big' }], T)[0].why], [null, 'it is big'])
   const builds = buildsOf([{ name: 'y', main: false, kind: 'big', asked: T, began: T, builds: true }, { name: 'z', main: false, kind: 'big', asked: T, began: null, builds: false }], T)
   assert.equal(besides(builds, [view]), '1 building, 6 waiting for a turn')
   assert.equal(besides(buildsOf([], T), []), '')

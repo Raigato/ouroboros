@@ -1,6 +1,7 @@
 """Checks the turns to build and those for other programs: whose turn it is in made-up queues, and real programs that wait for each other. About a minute.
 
     python tests/check_builds.py [words]     only the cases whose names have one of the words"""
+import json
 import os
 import subprocess
 import sys
@@ -218,6 +219,91 @@ def last_place_for_small_ones(p):
         assert answer == wanted, f"{what}: {answer}"
 
 
+def small_ones_pass_a_big_one(p):
+    """Who may start, with made-up numbers of the card, in the order they came: name, GB, whether it has the turn. The last word: since how many minutes the first one waits."""
+    rule = ouroboros.understand("[turns.game]\nat_most = 4\nbig_gb = 6").turns["game"]
+    strict = ouroboros.understand("[turns.game]\nat_most = 4\nbig_gb = 6\npass_big = 0").turns["game"]
+    limit, folder, before = SimpleNamespace(card_memory=90), p.folder / "turns", ouroboros.card
+    (folder / "start").mkdir(parents=True)
+    three, four = "a 2 1, b 2 1, c 2 1, ", "a 2 1, b 2 1, c 2 1, d 2 1, "
+    try:
+        for what, rule_, used, queue, waited, may in [
+            ("The last place, which the big one may not have", rule, 5, three + "X 9 0, d 2 0, e 2 0", 0, "d"),
+            ("Another big one is running", rule, 5, "Z 9 1, X 9 0, d 2 0, e 2 0", 0, "d"),
+            ("The card has no room for the big one", rule, 8, "a 2 1, X 9 0, d 2 0, e 2 0", 0, "d"),
+            ("Nor by what the running ones have said", rule, 1, "a 5 1, b 5 1, X 9 0, d 2 0", 0, "d"),
+            ("The big one can start, so nobody passes it", rule, 3, "a 2 1, X 9 0, d 2 0", 0, "X"),
+            ("Just before the time is over", rule, 5, three + "X 9 0, d 2 0", 4.9, "d"),
+            ("After it nobody passes", rule, 5, three + "X 9 0, d 2 0", 5.1, ""),
+            ("and as soon as there is room the big one goes", rule, 5, "a 2 1, b 2 1, X 9 0, d 2 0", 5.1, "X"),
+            ("Never, if the settings say so", strict, 5, three + "X 9 0, d 2 0", 0, ""),
+            ("Four small ones run and a fifth one waits", rule, 5, four + "e 2 0", 0, ""), ("also behind a big one", rule, 5, four + "X 9 0, e 2 0", 0, ""),
+            ("A second big one does not pass the first one, but small ones pass both", rule, 5, three + "X 9 0, Y 7 0, d 2 0", 0, "d"),
+            # A measurement holds its turn with one ticket, and the line with a second one that never starts. It asks for both at once and begins when nobody stands before them.
+            ("Nobody passes a small one", rule, 3, "m 0 1, w 0 0, d 2 0, e 0 0", 0, "w"), ("nor does a big one", rule, 3, "m 0 1, w 0 0, X 9 0, d 2 0", 0, "w"),
+            ("nor anybody behind it, when a big one stands before both", rule, 3, "Z 9 1, X 9 0, m 0 0, w 0 0, Y 9 0, d 2 0", 0, "m"),
+            ("with the time over neither", rule, 3, "Z 9 1, X 9 0, m 0 0, w 0 0, Y 9 0, d 2 0", 6, "")]:
+            ouroboros.card = lambda: (50, used, 16)
+            made = [SimpleNamespace(name=f"{place}", root=f"/some/{name}", main=False, builds=has == "1", kind=needs) for place, (name, needs, has) in enumerate(each.split() for each in queue.split(", "))]
+            for old in (folder / "start").iterdir():
+                old.unlink()
+            if (first := ouroboros.first_to_wait(made)) and ouroboros.is_big(first, rule_):
+                (folder / first.name).touch()
+                ouroboros.first_since(folder, first)
+                past = time.time() - waited * 60
+                os.utime(folder / "start" / f"first-{first.name}", (past, past))
+            may_start = [ouroboros.name_of_build(each) for each in made if not each.builds and not ouroboros.must_wait(
+                made, each.name, rule_, False, lambda big: ouroboros.may_be_passed(folder, made, big, rule_, limit, False)) and not ouroboros.full_card(made, rule_, limit, float(each.kind), ouroboros.card())]
+            assert may_start == may.split(), f"{what}: {may_start}"
+    finally:
+        ouroboros.card = before
+    for old in (folder / "start").iterdir():
+        old.unlink()
+    (folder / "8").touch()
+    since = ouroboros.first_since(folder, SimpleNamespace(name="8"))
+    (folder / "start/first-7").touch()
+    time.sleep(0.1)
+    assert abs(ouroboros.first_since(folder, SimpleNamespace(name="8")) - since) < 0.05, "the time does not begin anew"
+    (folder / "9").touch()
+    ouroboros.first_since(folder, SimpleNamespace(name="9"))
+    assert sorted(each.name for each in (folder / "start").iterdir()) == ["first-8", "first-9"], "that of a ticket that is gone is still there"
+
+
+def big_one_gets_its_turn(p):
+    """Real programs, four places. Three small ones run and a big one waits: the fourth place goes to a small one, and one that is killed frees its place
+    for the next. Then the time is over: the small ones that still wait stay behind, and the big one starts."""
+    folder = p.tickets / "turns/game"
+
+    def ask(who, needs, seconds):
+        before = set(folder.glob("*-*"))
+        process = p.start("turn", "game", "--as", who, "--card-gb", str(needs), "--", "python", "-u", "-c", SLEEP, str(seconds), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        p.until(lambda: set(folder.glob("*-*")) - before)
+        return process
+
+    def running():
+        return {each.root for each in ouroboros.tickets(folder) if each.builds}
+    all_ = {who: ask(who, 1, seconds) for who, seconds in (("a", 90), ("b", 40), ("c", 40))}
+    p.until(lambda: running() == {"a", "b", "c"})
+    all_["big"] = ask("big", 6, 1)
+    p.until(lambda: "it is big, and the last place is for small ones; small ones may pass it until" in " ".join(p.queue("status")[1].split()))
+    p.until(lambda: "small ones may pass it" in (json.loads((folder / "start/why").read_text("utf-8"))["why"] or ""))
+    all_["d"] = ask("d", 1, 40)
+    p.until(lambda: "d" in running())
+    all_["e"], all_["f"] = ask("e", 1, 20), ask("f", 1, 1)
+    time.sleep(4)
+    assert running() == {"a", "b", "c", "d"}, f"no fifth one: {running()}"
+    kill(all_["a"].pid)
+    p.until(lambda: "e" in running())
+    assert running() == {"b", "c", "d", "e"}, f"e before f, in the place of the one that was killed: {running()}"
+    first = next((folder / "start").glob("first-*"))
+    os.utime(first, (time.time() - 600, time.time() - 600))
+    said, seen = times([all_["big"], all_["f"]])
+    assert "nobody passes it any more" in said[0], said
+    assert seen[0][0] <= seen[1][0], f"the big one starts before the small one behind it: {said}"
+    for who in "bcde":
+        all_[who].communicate(timeout=90)
+
+
 def room_on_the_card(p):
     """What is lacking, with made-up numbers of the computer."""
     rule = ouroboros.understand("[turns.game]").turns["game"]
@@ -415,6 +501,7 @@ def follows_new_rules(p):
 
 
 follows_new_rules.project = {"files": {"a": "a\n", "ouroboros.toml": LATE.replace("patience", "minutes = 30\npatience = 10 #")}}
+big_one_gets_its_turn.project = {"files": {"a": "a\n", "ouroboros.toml": GAME.replace("at_most = 1", "at_most = 4\nbig_gb = 6").replace("[limit]", "[limit]\ncard_memory = 100000")}}
 turn_for_a_program.project = turn_that_is_held.project = {"files": {"a": "a\n", "ouroboros.toml": GAME}}
 one_start_after_the_other.project = {"files": {"a": "a\n", "ouroboros.toml": GAME.replace("at_most = 1\nseconds = 0", "at_most = 3\nseconds = 4")}}
 no_build_without_memory.project = {"files": {"a": "a\n", "ouroboros.toml": "[limit]\nfree_gb = 99999\npatience = 0.2\n"}}
@@ -423,7 +510,7 @@ no_turn_without_memory.project = {"files": {"a": "a\n", "ouroboros.toml": GAME.r
 goes_on_without_room.project = {"files": {"a": "a\n", "ouroboros.toml": LATE}}
 
 CASES = [whose_turn, in_order, with_room, ends_with_its_program, answers_like_the_command, shown_apart_from_landings,
-         who_must_wait, last_place_for_small_ones, room_on_the_card, looks_again_before_it_starts, turn_for_a_program, one_start_after_the_other, turn_that_is_held, goes_on_without_room, no_build_without_memory,
+         who_must_wait, last_place_for_small_ones, small_ones_pass_a_big_one, big_one_gets_its_turn, room_on_the_card, looks_again_before_it_starts, turn_for_a_program, one_start_after_the_other, turn_that_is_held, goes_on_without_room, no_build_without_memory,
          no_build_beside_one_that_needs_much, no_turn_without_memory, follows_new_rules]
 
 if __name__ == "__main__":

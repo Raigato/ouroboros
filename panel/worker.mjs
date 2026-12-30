@@ -14,6 +14,8 @@ const LOOK = 5000
 const LOOK_AT_WORKERS = 15000
 /** Between two looks at the list of projects, and at how the ones that are not chosen are doing. */
 const LOOK_AROUND = 60000
+/** How whoever belongs to another project is called. */
+const OTHERS = 'Another project'
 
 let stop = () => {}
 
@@ -140,7 +142,7 @@ export default function activate(orca) {
   async function buildsHere() {
     if (!chosen || !about.tickets) return []
     const mine = []
-    for (const { root, ...each } of await readBuilds(about.tickets)) {
+    for (const { root, ticket: _, ...each } of await readBuilds(about.tickets)) {
       if (await isHere(root)) mine.push(each)
     }
     return mine
@@ -150,14 +152,15 @@ export default function activate(orca) {
   /** The turns for other programs. All of the computer stand in one order, so those of other projects are shown too, but not named. */
   async function turnsHere() {
     if (!chosen) return []
-    return Promise.all((await readTurns(about)).map(async ({ tickets: all, ...kind }) => ({
-      ...kind,
-      tickets: await Promise.all(all.map(async ({ root, name, main, asked, began, builds: has }) => {
+    return Promise.all((await readTurns(about)).map(async ({ tickets: all, why, ...kind }) => {
+      const shown = await Promise.all(all.map(async ({ root, name, main, asked, began, builds: has }) => {
         const own = !/[\\/]/.test(root) // It is a name, not a folder.
         const here = !own && (await isHere(root))
-        return { name: own || here ? name : 'Another project', worker: here && !main ? name : null, main: here && main, asked, began, has }
+        return { name: own || here ? name : OTHERS, worker: here && !main ? name : null, main: here && main, asked, began, has }
       }))
-    })))
+      // The reason names those who are running.
+      return { ...kind, tickets: shown, why: shown.some((each) => each.name === OTHERS) ? null : why }
+    }))
   }
 
   /** Asks Orca who belongs to the entries that are shown. Without an answer they look as if they had no worker. */
