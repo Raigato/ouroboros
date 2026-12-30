@@ -221,6 +221,7 @@ def understand(content, where=FILE):
             raise Wrong("Two tests have the same name.")
     except Wrong as problem:
         raise Wrong(f"{where}: {problem}") from None
+    found.said = set(value)
     found.written = [name for one in found.generated for name in one.files]
     return found
 
@@ -239,9 +240,13 @@ def settings_of_main():
 
 
 def settings_here():
-    """Those of the files of this checkout, else those of main."""
-    file = checkout_here() / FILE
-    return understand(file.read_text("utf-8-sig")) if file.exists() else settings_of(REF) or understand("")
+    """Those of the files of this checkout, else those of main. The limit and the turns are those of main as soon as it has some: they are for
+    all who work on this computer, so nobody goes on with older ones."""
+    file, main = checkout_here() / FILE, settings_of_main()
+    found = understand(file.read_text("utf-8-sig")) if file.exists() else main
+    for name in {"limit", "turns"} & main.said:
+        setattr(found, name, getattr(main, name))
+    return found
 
 
 def fits(patterns):
@@ -625,11 +630,24 @@ def is_wanted_elsewhere(programs):
     if not programs:
         return False
     if WINDOWS:
-        said = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, errors="replace", **QUIET).stdout
-        running = {line.split('"')[1].lower() for line in said.splitlines() if line.startswith('"')}
+        running = {name.lower() for name in names_running()}
     else:
         running = {Path(line.strip()).name.lower() for line in subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True).stdout.splitlines()}
     return any(fnmatch.filter(running, each.lower()) for each in programs)
+
+
+def names_running():
+    """The programs that run on Windows. Asked of it directly: tasklist takes a second of the processor, and those who wait ask again and again."""
+    windows = ctypes.WinDLL("kernel32", use_last_error=True)
+    windows.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    seen = ctypes.c_void_p(windows.CreateToolhelp32Snapshot(2, 0))      # TH32CS_SNAPPROCESS
+    one = (ctypes.c_wchar * 284)()          # PROCESSENTRY32W, 568 bytes: its size comes first, and the name begins at byte 44
+    ctypes.cast(one, ctypes.POINTER(ctypes.c_uint32))[0] = ctypes.sizeof(one)
+    more = windows.Process32FirstW(seen, one)
+    while more:
+        yield ctypes.wstring_at(ctypes.addressof(one) + 44)
+        more = windows.Process32NextW(seen, one)
+    windows.CloseHandle(seen)
 
 
 def is_running(process):
@@ -963,7 +981,8 @@ def lacks(queue, rule, limit, needs, since):
 
 def wait_for_turn(name, settings, who, needs, gone, tell):
     """Returns the ticket: closing it ends the turn. Whoever is the next one, and finds no room for as long as the rule has patience, goes on as soon
-    as no other one runs: what fills the computer then does not know these turns, and may stay for hours."""
+    as no other one runs: what fills the computer then does not know these turns, and may stay for hours. New rules on main count at once also for those
+    who wait already, as everybody waits for the first one."""
     folder, rule = turn_folder(settings, name), settings.turns[name]
     (folder / "start").mkdir(parents=True, exist_ok=True)
     mine = f"{time.time_ns() // 100 + EPOCH:019}-{os.getpid()}"
@@ -975,7 +994,9 @@ def wait_for_turn(name, settings, who, needs, gone, tell):
             if gone():
                 raise Gone
             if time.time() - looked > 10:       # it takes a second
-                alone, looked = is_wanted_elsewhere(settings.slow_while), time.time()
+                alone, looked, main = is_wanted_elsewhere(settings.slow_while), time.time(), settings_of_main()
+                if name in main.turns:
+                    settings, rule = main, main.turns[name]
             queue = tickets(folder, clear=True)
             why, late = must_wait(queue, mine, rule, alone), False
             if why:
@@ -1068,6 +1089,11 @@ def turn(name, words, hold, asker, who, needs, minutes):
             process.wait()
 
 
+def as_they_go(queue):
+    """Who has the turn, then who waits in the order they get it: whoever has asked several times keeps nobody else waiting with the later ones."""
+    return sorted(queue, key=lambda each: (not each.builds, any(other.name < each.name and same(other.root, each.root) for other in queue)))
+
+
 def turns():
     """For status: of each kind the name, who has the turn or waits for it, and why the first one waits."""
     settings, found = settings_of_main(), []
@@ -1075,7 +1101,7 @@ def turns():
         queue = tickets(folder := turn_folder(settings, name))
         first = next((each for each in queue if not each.builds and not must_wait(queue, each.name, rule, False)), None)
         why = first and (lacks(queue, rule, settings.limit, float(first.kind or 0), since_start(folder)) or "it is the next one")
-        found += [(name, queue, why)] if queue else []
+        found += [(name, as_they_go(queue), why)] if queue else []
     return found
 
 
@@ -1908,7 +1934,7 @@ def show_settings(file):
 
     def plain(value):
         if isinstance(value, SimpleNamespace):
-            return {name: plain(each) for name, each in vars(value).items() if each not in (None, [], {}) and name != "written"}
+            return {name: plain(each) for name, each in vars(value).items() if each not in (None, [], {}) and name not in ("written", "said")}
         if isinstance(value, dict):
             return {name: plain(each) for name, each in value.items()}
         return [plain(each) for each in value] if isinstance(value, list) else getattr(value, "pattern", value)

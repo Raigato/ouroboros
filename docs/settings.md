@@ -93,7 +93,7 @@ If your build script asks for the turn itself, call it through `python ouroboros
 
 ## `[limit]`
 
-So that the computer stays usable while others work on it.
+So that the computer stays usable while others work on it. This table and the turns below count as they are on main, for every worktree at once. Programs that wait for a turn already follow a change of its rules.
 
 | Setting | Usual | What it says |
 |---|---|---|

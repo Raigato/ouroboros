@@ -196,6 +196,8 @@ def who_must_wait(p):
         last = [each.name for each in made if each.root.endswith(mine)][-1]
         answer = ouroboros.must_wait(made, last, rule, alone)
         assert answer == wanted, f"{what}: {answer}"
+    made = [SimpleNamespace(name=str(place), root=f"/some/{each}", builds=each == "b") for place, each in enumerate("aabcac")]
+    assert [each.name for each in ouroboros.as_they_go(made)] == list("203145"), "status shows them in the order they go"
 
 
 def room_on_the_card(p):
@@ -259,6 +261,9 @@ def turn_for_a_program(p):
     if "THREADS" in said.stdout:
         some, there = map(int, said.stdout.split("THREADS")[1].split()[:2])
         assert there == 1 or some <= there / 2, "a program that has asked for the limit itself: " + said.stdout + said.stderr
+    p.write(p.folder / "game", {"ouroboros.toml": GAME.replace("processor = 50", "processor = 100").replace("turns.game", "turns.other")})
+    assert p.queue("turn", "game", "--", "python", "-c", "")[0] == 0, "the turns of main count, not those of a checkout"
+    p.git("checkout", "-q", "--", "ouroboros.toml")
     code, said = p.queue("turn", "game", "--minutes", "0.05", "--", "python", "-c", "import time; time.sleep(60)")
     assert code == 1 and "Not done after" in said, said
     inner = [sys.executable, str(p.main / p.program), "turn", "game", "--", "python", "-c", "raise SystemExit(5)"]
@@ -306,11 +311,22 @@ def goes_on_without_room(p):
     assert code == 0 and "memory is short" in said and "so it goes on all the same, alone" in said and "ran" in said, said
 
 
+def follows_new_rules(p):
+    """Who waits already does not go on waiting by rules that main has no more."""
+    waits = p.start("turn", "game", "--", "python", "-c", "print('ran')", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert "memory is short" in waits.stdout.readline()
+    p.write(p.main, {"ouroboros.toml": GAME})
+    p.git("commit", "-qam", "Games need less room")
+    said = waits.communicate(timeout=60)[0]
+    assert waits.returncode == 0 and "ran" in said and "all the same" not in said, said
+
+
+follows_new_rules.project = {"files": {"a": "a\n", "ouroboros.toml": LATE.replace("patience", "minutes = 30\npatience = 10 #")}}
 turn_for_a_program.project = turn_that_is_held.project = {"files": {"a": "a\n", "ouroboros.toml": GAME}}
 goes_on_without_room.project = {"files": {"a": "a\n", "ouroboros.toml": LATE}}
 
 CASES = [whose_turn, in_order, with_room, ends_with_its_program, answers_like_the_command, shown_apart_from_landings,
-         who_must_wait, room_on_the_card, turn_for_a_program, turn_that_is_held, goes_on_without_room]
+         who_must_wait, room_on_the_card, turn_for_a_program, turn_that_is_held, goes_on_without_room, follows_new_rules]
 
 if __name__ == "__main__":
     sys.exit(play_all(CASES))
