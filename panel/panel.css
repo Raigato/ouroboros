@@ -76,6 +76,7 @@ code, pre { font-family: var(--orca-font-mono, monospace); font-size: 12px; }
 .item.now { border-color: var(--runs); }
 .item.held { border-color: var(--held); }
 .why { margin-top: 3px; color: var(--wait); }
+.why + ol { margin-top: 8px; }
 
 /* An entry whose worker Orca knows opens it. The button of its text reaches over all of the entry; the other buttons lie above it. */
 .opens { position: relative; margin-right: -8px; padding-right: 22px; border-radius: 0 calc(var(--orca-radius, 8px) * 0.6) calc(var(--orca-radius, 8px) * 0.6) 0; }

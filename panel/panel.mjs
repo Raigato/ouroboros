@@ -108,14 +108,15 @@ function waiting(view) {
   if (!view.waiting.length) return ''
   return `<h2>Waiting</h2><ol class="rows">${view.waiting.map((each, number) => `<li class="item${each.held ? ' held' : ''}${opens(each.worker)}"><span class="quiet number">${number + 1}</span><div>
 <p class="title cut" title="${safe(each.title)}">${safe(each.title)}</p>${branchLine(each, 'waiting')}${
+    each.first ? `<p class="quiet small">${safe(upper(each.first))}</p>` : ''}${
     each.held ? `<p class="why">Held: ${safe(each.held)}${each.again ? `<br>Tried again ${each.again}` : ''}</p>` : ''}</div></li>`).join('')}</ol>`
 }
 
 /** Somebody who has a turn, or with a place who waits for one. */
-function row(where, place, { name, worker, since, waited, small, times }) {
+function row(where, place, { name, worker, since, waited, small, times, alone, first }) {
   const title = workerOf(worker)?.title
   const what = workerOf(worker) ? opener(place ? `${where}-next` : where, worker, title ?? name) : `<span class="one" title="${safe(name)}">${safe(name)}</span>`
-  const more = [title && safe(name), times > 1 && `waits ${times} times`, small && 'small', waited].filter(Boolean).join(', ')
+  const more = [title && safe(name), alone && (place ? 'a measurement, runs alone' : 'measures alone'), first && safe(first), times > 1 && `waits ${times} times`, small && 'small', waited].filter(Boolean).join(', ')
   return `<li class="item ${place ? '' : 'now'}${opens(worker)}"><div class="line tight">${place ? `<span class="quiet number">${place}</span>` : ''}${what}<span class="quiet number since">${tick(since)}</span></div>${
     more ? `<p class="quiet small">${more}</p>` : ''}</li>`
 }
@@ -163,8 +164,8 @@ function show() {
     return
   }
   const view = viewOf(state.status, time())
-  const building = buildsOf(state.builds ?? [], time(), state.lack)
-  const others = turnsOf(state.turns ?? [], time())
+  const building = buildsOf(state.builds ?? [], time(), state.lack, state.first)
+  const others = turnsOf(state.turns ?? [], time(), state.first)
   draw('top', top(view, besides(building, others)))
   draw('now', now(view))
   draw('waiting', waiting(view))

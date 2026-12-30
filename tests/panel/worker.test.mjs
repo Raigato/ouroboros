@@ -241,6 +241,33 @@ test('reads the turns for other programs, with the words of the settings, and na
   assert.deepEqual((await worker.request('status.get')).turns.map(({ name, title, about }) => [name, title, about]), [['game', 'Test games', 'They draw.']])
 })
 
+test('reads the marks of a ticket: a measurement without its second ticket, and the order with whoever goes first', async () => {
+  const folder = path.join(tickets, 'turns', 'game')
+  await mkdir(folder, { recursive: true })
+  const ticket = (at, second, text) => writeFile(path.join(at, `0${1_798_629_000 + second + 62_135_596_800}0000000-${process.pid}`), text)
+  await ticket(folder, 1, 'Pictures|False|12:11;minutes=20|3|1798629500')
+  await ticket(folder, 2, 'old|False|12:11|3')
+  await ticket(folder, 3, 'timing|False|12:11;minutes=5;alone|0')
+  await ticket(folder, 4, 'kept free by timing|False|12:11;alone;kept|0')
+  await ticket(folder, 5, 'tool|False|12:11;minutes=5;first|3')
+  await ticket(folder, 6, 'tool 2|False|12:11;minutes=5;first|3')
+  await ticket(tickets, 1, `${path.join(root, 'game')}|False|12:11|big`)
+  await ticket(tickets, 2, `${path.join(root, 'game')}|False|12:11;first|big`)
+  await write(status({}))
+  await start()
+  await writeFile(path.join(queue, 'about.json'), JSON.stringify({ tickets, first: 'the queue itself' }))
+  const got = await worker.request('status.get')
+  assert.deepEqual(got.turns[0].tickets.map((each) => [each.name, each.has, each.alone, each.first]),
+    [['Pictures', true, false, false], ['tool', false, false, true], ['tool 2', false, false, true], ['old', false, false, false], ['timing', false, true, false]])
+  assert.deepEqual(got.builds.map((each) => each.first), [true, false])
+  assert.equal(got.first, 'the queue itself')
+  // One of an older program that needs nothing may hold the line, so nobody is put before it.
+  await ticket(folder, 2, 'old|False|12:11|0')
+  assert.deepEqual((await worker.request('status.get')).turns[0].tickets.map((each) => each.name), ['Pictures', 'old', 'tool', 'tool 2', 'timing'])
+  await writeFile(path.join(queue, 'about.json'), JSON.stringify({ tickets }))
+  assert.equal((await worker.request('status.get')).first, null, 'an older queue does not say it')
+})
+
 test('says why the first one waits, by the ticket it is about, and not if that could name another project', async () => {
   const folder = path.join(tickets, 'turns', 'game')
   await mkdir(path.join(folder, 'start'), { recursive: true })

@@ -41,12 +41,24 @@ const FILMS = { name: 'film', title: 'Films and pictures', about: 'Programs that
   turn('The picture maker', 520, 95, null), turn('winter-sale', 500, null), turn('The picture maker', 470, null, null), turn('night-colours', 410, null), turn('The picture maker', 390, null, null),
   turn('user-names', 300, null), turn('The picture maker', 120, null, null), turn('order-forms', 65, null)] }
 BUILDS.turns = BUILDS.both
-STATES.builds = STATES.turns = STATES.empty
+const FIRST = 'work on the queue itself'
+const films = (why, ...tickets) => ({ name: 'film', title: 'Films and pictures', about: FILMS.about, why, tickets })
+const TURNS = {
+  turns: FILMS,
+  waits: films('it measures alone, and winter-sale is running; who has ended by 14:20 may start before it',
+    turn('winter-sale', 260, 140), { ...turn('faster-lists', 180, null), alone: true }, turn('user-names', 120, null), turn('order-forms', 65, null)),
+  measures: films(null, { ...turn('faster-lists', 180, 48), alone: true }, turn('user-names', 120, null), turn('order-forms', 65, null)),
+  first: films('the graphics card is full: 9 of 16 GB are in use, 9 more are needed; who has ended by 14:20 may start before it',
+    turn('winter-sale', 260, 140), { ...turn('landing-queue', 20, null), first: true }, turn('user-names', 120, null), turn('order-forms', 65, null))
+}
+BUILDS.first = [build('mail-texts', 330, 74), { ...build('landing-queue', 15, null), first: true }, build('search-hints', 300, null, 'small')]
+STATES.builds = STATES.turns = STATES.waits = STATES.measures = STATES.empty
+STATES.first = { ...STATES.working, waiting: [entry('landing-queue', 'The queue says why the first one waits', { since: T - 30, held: null, again: null, first: FIRST }), ...queue] }
 STATES.both = { ...STATES.working, now: { ...working, steps: [step('rebase', 81, 79), step('build', 79, null)], tests: null } }
 STATES.several = STATES.working
 const WORKERS = {
   'faster-lists': { title: 'Lists: open at once and fill while scrolling (Catalog)' }, 'mail-texts': { title: 'Mails about orders say the day of arrival, in all four languages (Texts)' },
-  'winter-sale': { title: 'Winter sale: prices, banner and end date' }, 'search-hints': { title: 'Search: hints after three letters' }, 'order-forms': { title: null },
+  'winter-sale': { title: 'Winter sale: prices, banner and end date' }, 'landing-queue': { title: 'The queue: why the first one waits' }, 'search-hints': { title: 'Search: hints after three letters' }, 'order-forms': { title: null },
   'night-colours': { title: 'Night colours for the shop and the mails (Design)' }, vouchers: { title: 'Vouchers: once for each order' }, 'saved-carts': { title: 'Carts stay after signing in' }, 'new-start-page': { title: 'Start page: calmer, newest first' }
 }
 const SEVERAL = [{ id: 'one', name: 'shop', bad: false }, { id: 'two', name: 'warehouse', bad: true }]
@@ -58,7 +70,7 @@ window.orca = {
       ? { path: failure.log, cut: true, text: 'ok      orders/two-parcels\nFAILED  orders/voucher-once\n  expected 41.00, got 36.00\nFAILED  orders/voucher-total\n  expected 120.40, got 117.60\n797 passed, 2 failed' }
       : name === 'none' ? { problem: 'no project', status: null, builds: [], projects: [], project: null }
       : name === 'choose' ? { problem: 'unchosen', status: null, builds: [], projects: SEVERAL, project: null }
-      : { problem: null, call: 'python ouroboros.py', projects: name === 'several' ? SEVERAL : SEVERAL.slice(0, 1), project: 'one', builds: BUILDS[name] ?? [], turns: name === 'turns' ? [FILMS] : [], workers: name === 'several' ? {} : WORKERS, lack: name === 'builds' ? 'memory is short' : null, status: STATES[name === 'log' ? 'failed' : name] }
+      : { problem: null, call: 'python ouroboros.py', projects: name === 'several' ? SEVERAL : SEVERAL.slice(0, 1), project: 'one', builds: BUILDS[name] ?? [], first: FIRST, turns: TURNS[name] ? [TURNS[name]] : [], workers: name === 'several' ? {} : WORKERS, lack: name === 'builds' ? 'memory is short' : null, status: STATES[name === 'log' ? 'failed' : name] }
   }
 }
 if (name === 'log') setTimeout(() => document.querySelector('button[data-branch]').click(), 300)

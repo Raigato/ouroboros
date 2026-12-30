@@ -36,6 +36,9 @@ function progressOf(now, usual, time) {
   return before + SHARE[step.name] * Math.max(0, Math.min(1, part))
 }
 
+/** What the panel says of whoever goes first. An older queue does not name the reason. */
+const firstOf = (is, reason) => (is ? `goes first${reason ? `: ${reason}` : ''}` : undefined)
+
 export function viewOf(status, time) {
   const { now, waiting, results } = status
   const stopped = Boolean(now || waiting.length) && time - (status.alive ?? 0) > ALIVE
@@ -73,6 +76,7 @@ export function viewOf(status, time) {
     landing,
     waiting: waiting.map((each) => ({
       ...each,
+      first: firstOf(each.first, each.first),
       again: each.held && each.again ? (stopped ? 'once it runs' : each.again > time ? `in ${Math.ceil((each.again - time) / 60)} min` : 'any moment now') : null
     })),
     lately,
@@ -84,7 +88,7 @@ export function viewOf(status, time) {
 }
 
 /** The builds of workers. The build of a landing is not among them, as it is a step of the landing. */
-export function buildsOf(all, time, lack = null) {
+export function buildsOf(all, time, lack = null, reason = null) {
   const builds = all.filter((each) => each.kind !== 'landing')
   const name = (each) => (each.main ? 'Main checkout' : each.name)
   const now = builds.filter((each) => each.builds)
@@ -94,32 +98,34 @@ export function buildsOf(all, time, lack = null) {
       name: name(each), worker: each.main ? null : each.name, since: each.began ? `for ${clock(time - each.began)}` : '', waited: waitedBefore(each)
     })),
     lack: now.length ? lack : null,
-    next: next.map((each) => ({ name: name(each), worker: each.main ? null : each.name, since: clock(time - each.asked), small: each.kind === 'small' })),
+    next: next.map((each) => ({ name: name(each), worker: each.main ? null : each.name, since: clock(time - each.asked), small: each.kind === 'small', ...(each.first && { first: firstOf(true, reason) }) })),
     text: [now.length && `${now.length} building`, next.length && `${next.length} waiting to build`].filter(Boolean).join(', ')
   }
 }
 
 /** The turns for other programs, of each kind who has one and who waits, in the order they get it. Whoever waits several times is one entry
  *  with its number, as only the first one counts in the order; and while the same one has a turn, the others go first. */
-export function turnsOf(kinds, time) {
+export function turnsOf(kinds, time, reason = null) {
   return kinds.map(({ name, title, about, tickets, why = null }) => {
     const who = (each) => ({ name: each.main ? 'Main checkout' : each.name, worker: each.worker })
+    const marks = (each) => ({ ...(each.alone && { alone: true }), ...(each.first && !each.has && { first: firstOf(true, reason) }) })
     const has = tickets.filter((each) => each.has)
+    const measures = has.find((each) => each.alone)
     const waiting = tickets.filter((each) => !each.has)
     const next = new Map()
     for (const each of waiting) {
       const { name: key, worker } = who(each)
       if (next.has(key)) next.get(key).times++
-      else next.set(key, { name: key, worker, since: clock(time - each.asked), times: 1 })
+      else next.set(key, { name: key, worker, since: clock(time - each.asked), times: 1, ...marks(each) })
     }
     const busy = new Set(has.map((each) => who(each).name))
     return {
       name,
       title: title ?? name[0].toUpperCase() + name.slice(1),
       about: about ?? 'Programs that take turns, so that the computer has room for each.',
-      now: has.map((each) => ({ ...who(each), since: `for ${clock(time - (each.began ?? each.asked))}`, waited: waitedBefore(each) })),
+      now: has.map((each) => ({ ...who(each), since: `for ${clock(time - (each.began ?? each.asked))}`, waited: waitedBefore(each), ...marks(each) })),
       next: [...next.values()].sort((a, b) => busy.has(a.name) - busy.has(b.name)),
-      why,
+      why: why ?? (measures && waiting.length ? `${who(measures).name} measures alone` : null),
       waiting: waiting.length
     }
   })

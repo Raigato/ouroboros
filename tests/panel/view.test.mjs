@@ -102,6 +102,24 @@ test('turns for other programs: in the order they get it, and one entry for whoe
   assert.ok(barOf({ problem: null, status: status({}), turns: [kind] }, T).tooltip.includes('Game: 1 now, 5 waiting'))
 })
 
+test('a measurement: that it waits or runs, and why nobody begins beside it', () => {
+  const turn = (name, began, more) => ({ name, worker: name, main: false, asked: T - 60, began, has: began !== null, ...more })
+  const of = (...tickets) => turnsOf([{ name: 'game', tickets }], T)[0]
+  const waits = of(turn('x', T - 5), turn('timing', null, { alone: true }))
+  assert.deepEqual([waits.next[0].alone, waits.now[0].alone, waits.why], [true, undefined, null])
+  const runs = of(turn('timing', T - 5, { alone: true }), turn('x', null))
+  assert.deepEqual([runs.now[0].alone, runs.why], [true, 'timing measures alone'])
+  assert.equal(of(turn('timing', T - 5, { alone: true })).why, null, 'nobody waits')
+})
+
+test('what goes first says so, with the reason if the queue gives one', () => {
+  const [kind] = turnsOf([{ name: 'game', tickets: [{ name: 'x', asked: T, began: null, has: false, first: true }, { name: 'y', asked: T, began: null, has: false }] }], T, 'the queue itself')
+  assert.deepEqual(kind.next.map((each) => each.first), ['goes first: the queue itself', undefined])
+  const builds = [{ name: 'x', main: false, kind: 'big', asked: T, began: null, builds: false, first: true }, { name: 'y', main: false, kind: 'small', asked: T, began: null, builds: false }]
+  assert.deepEqual(buildsOf(builds, T).next.map((each) => each.first), ['goes first', undefined])
+  assert.deepEqual(viewOf(status({ waiting: [{ ...one, first: 'the queue itself' }, one] }), T).waiting.map((each) => each.first), ['goes first: the queue itself', undefined])
+})
+
 test('builds are no work of the queue', () => {
   const builds = [{ name: 'x', main: false, kind: 'big', asked: T, began: T, builds: true }]
   const bar = barOf({ problem: null, status: status({}), builds }, T)

@@ -28,7 +28,7 @@ export async function readStatus(folder) {
   return { ...status, not_uploaded: status.not_uploaded?.length ?? null }
 }
 
-/** What the queue says about itself: how to call it in the project, the folder where the builds have their tickets, and the kinds of turns for
+/** What the queue says about itself: how to call it in the project, why some work goes first, the folder where the builds have their tickets, and the kinds of turns for
  *  other programs. An older queue does not name the kinds: then their folders do. */
 export async function readAbout(folder) {
   const about = await readFile(path.join(folder, 'about.json'), 'utf8').then(JSON.parse).catch(() => null)
@@ -40,7 +40,7 @@ export async function readAbout(folder) {
     turns = there.filter((each) => each.isDirectory()).map((each) => ({ name: each.name }))
   }
   turns = turns.filter((each) => /^\w+$/.test(each?.name)).map(({ name, title, about: line }) => ({ name, title: said(title), about: said(line) }))
-  return { call: said(about?.call), tickets, turns }
+  return { call: said(about?.call), tickets, turns, first: said(about?.first) }
 }
 
 /** The kinds of turns that somebody has or waits for, each with its tickets, and why the first one waits: it writes that down itself, for its ticket. */
@@ -55,7 +55,8 @@ export async function readTurns({ tickets, turns }) {
   return found.filter((each) => each.tickets.length)
 }
 
-/** Who builds and who waits to, in the order they asked. docs/files.md says what is in a ticket. */
+/** Who builds and who waits to, in the order of the line. docs/files.md says what is in a ticket. The second ticket of a measurement is left out:
+ *  it never starts. */
 export async function readBuilds(folder) {
   const names = (await readdir(folder).catch(() => [])).filter((name) => /^\d{19}-\d+$/.test(name)).sort()
   const found = []
@@ -66,16 +67,31 @@ export async function readBuilds(folder) {
     // It has just ended, or was killed.
     if (!since || !isRunning(Number(process))) continue
     const main = isMain === 'True'
+    const marks = since.split(';').slice(1)
     const others = found.filter((each) => !each.main)
     found.push({
       ticket: name, root, main, kind: kind ?? null,
       asked: Number(ticks.slice(0, -7)) - 62135596800,
       began: began ? Number(began) : null,
+      alone: marks.includes('alone'), kept: marks.includes('kept'), first: marks.includes('first'),
+      // An older program that needs nothing may hold the line, as measurements did before they had a mark.
+      holds: !marks.length && kind === '0',
       // One without a kind does not say whether it builds, but it follows from the order.
       builds: kind ? Boolean(began) : !found.some((each) => each.root === root) && (main || others.length < 2)
     })
   }
-  return found.map((each) => ({ ...each, name: each.root.split(/[\\/]/).at(-1) }))
+  return inLine(found).filter((each) => !each.kept).map(({ kept, holds, ...each }) => ({ ...each, name: each.root.split(/[\\/]/).at(-1) }))
+}
+
+/** Whoever goes first stands before all others that wait, behind those of its kind, as in_line of ouroboros.py puts them. */
+function inLine(all) {
+  const line = all.filter((each) => each.builds || !each.first)
+  for (const one of all.filter((each) => !each.builds && each.first)) {
+    const behind = line.findLastIndex((each) => !each.builds && each.ticket < one.ticket && (each.first || each.holds)) + 1
+    const place = line.findIndex((each, at) => at >= behind && !each.builds)
+    line.splice(place < 0 ? line.length : place, 0, one)
+  }
+  return line
 }
 
 /** How much of the memory that Windows can give is reserved, in percent. Builds that wait write it; null if it is old. */

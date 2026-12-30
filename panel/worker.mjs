@@ -81,7 +81,7 @@ export default function activate(orca) {
 
   /** What the panel gets. It never hears of the projects without a queue, nor of the ids of workspaces and terminals. */
   const shown = () => ({
-    ...state, call: about.call, builds, turns, lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad })),
+    ...state, call: about.call, first: about.first ?? null, builds, turns, lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad })),
     workers: Object.fromEntries([...workers].map(([name, { title }]) => [name, { title }]))
   })
 
@@ -153,10 +153,10 @@ export default function activate(orca) {
   async function turnsHere() {
     if (!chosen) return []
     return Promise.all((await readTurns(about)).map(async ({ tickets: all, why, ...kind }) => {
-      const shown = await Promise.all(all.map(async ({ root, name, main, asked, began, builds: has }) => {
+      const shown = await Promise.all(all.map(async ({ root, name, main, asked, began, builds: has, alone, first }) => {
         const own = !/[\\/]/.test(root) // It is a name, not a folder.
         const here = !own && (await isHere(root))
-        return { name: own || here ? name : OTHERS, worker: here && !main ? name : null, main: here && main, asked, began, has }
+        return { name: own || here ? name : OTHERS, worker: here && !main ? name : null, main: here && main, asked, began, has, alone, first }
       }))
       // The reason names those who are running.
       return { ...kind, tickets: shown, why: shown.some((each) => each.name === OTHERS) ? null : why }
