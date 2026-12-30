@@ -100,7 +100,7 @@ So that the computer stays usable while others work on it. This table and the tu
 | `processor` | 100 | how many percent of the processor all landings, builds and turns may use together. They get only so many of its threads, always the same ones, and so does all they start. A build of the main checkout is free of it. Not on macOS |
 | `card_memory` | 90 | the next turn begins only while the memory of the graphics card is not fuller than that, with what the program needs. For NVIDIA cards; others are not looked at |
 
-A script that starts heavy programs without the queue can put itself under the limit with `python ouroboros.py limit --for <its process id>`, before it starts them.
+A script that starts heavy programs without the queue can put itself under the limit with `python ouroboros.py limit --for <its process id>`, before it starts them. It may stand in any folder if it calls the copy of the program in the project by its path. In Git Bash on Windows the process id is `$(cat /proc/$$/winpid)`, as `$$` is one of its own.
 
 ## `[turns.<name>]`
 

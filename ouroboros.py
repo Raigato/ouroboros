@@ -1963,7 +1963,7 @@ def main():
     cut = said.index("--") if "--" in said else len(said)
     chosen, words = parser.parse_args(said[:cut]), said[cut + 1:]
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    find_places(chosen.command == "turn")
+    find_places(anywhere=chosen.command in ("turn", "limit"))
     try:
         if chosen.command == "hand-in":
             return hand_in(this_branch(chosen.branch), chosen.wait, chosen.title)

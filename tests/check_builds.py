@@ -257,10 +257,12 @@ def turn_for_a_program(p):
         some, there = map(int, said.split("THREADS")[1].split()[:2])
         assert there == 1 or some <= there / 2, said
     itself = f"import os, subprocess, sys; subprocess.run([sys.executable, {str(p.main / p.program)!r}, 'limit', '--for', str(os.getpid())], check=True); subprocess.run([sys.executable, '-c', {COUNT!r}])"
-    said = subprocess.run([sys.executable, "-c", itself], cwd=p.main, env=p.environment, capture_output=True, text=True, **QUIET)
-    if "THREADS" in said.stdout:
-        some, there = map(int, said.stdout.split("THREADS")[1].split()[:2])
-        assert there == 1 or some <= there / 2, "a program that has asked for the limit itself: " + said.stdout + said.stderr
+    for folder_ in (p.main, p.folder):      # the second one is outside of the project
+        said = subprocess.run([sys.executable, "-c", itself], cwd=folder_, env=p.environment, capture_output=True, text=True, **QUIET)
+        assert said.returncode == 0, said.stderr
+        if "THREADS" in said.stdout:
+            some, there = map(int, said.stdout.split("THREADS")[1].split()[:2])
+            assert there == 1 or some <= there / 2, "a program that has asked for the limit itself: " + said.stdout + said.stderr
     p.write(p.folder / "game", {"ouroboros.toml": GAME.replace("processor = 50", "processor = 100").replace("turns.game", "turns.other")})
     assert p.queue("turn", "game", "--", "python", "-c", "")[0] == 0, "the turns of main count, not those of a checkout"
     p.git("checkout", "-q", "--", "ouroboros.toml")
