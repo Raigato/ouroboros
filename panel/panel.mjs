@@ -1,7 +1,7 @@
 // Draws what the worker read. It asks once when it is shown, then hears of every change.
 // Only the clocks go on by themselves; Orca closes this page while it is hidden.
 import { ring } from './ring.mjs'
-import { buildsOf, count, short, startOf, viewOf } from './view.mjs'
+import { besides, buildsOf, count, short, startOf, turnsOf, viewOf } from './view.mjs'
 
 const FEW = 6
 const MISSING = {
@@ -111,18 +111,26 @@ function waiting(view) {
     each.held ? `<p class="why">Held: ${safe(each.held)}${each.again ? `<br>Tried again ${each.again}` : ''}</p>` : ''}</div></li>`).join('')}</ol>`
 }
 
+/** Somebody who has a turn, or with a place who waits for one. */
+function row(where, place, { name, worker, since, waited, small, times }) {
+  const title = workerOf(worker)?.title
+  const what = workerOf(worker) ? opener(place ? `${where}-next` : where, worker, title ?? name) : `<span class="one" title="${safe(name)}">${safe(name)}</span>`
+  const more = [title && safe(name), times > 1 && `waits ${times} times`, small && 'small', waited].filter(Boolean).join(', ')
+  return `<li class="item ${place ? '' : 'now'}${opens(worker)}"><div class="line tight">${place ? `<span class="quiet number">${place}</span>` : ''}${what}<span class="quiet number since">${tick(since)}</span></div>${
+    more ? `<p class="quiet small">${more}</p>` : ''}</li>`
+}
+
+function turns(kinds) {
+  return kinds.map(({ name, title, about, now, next }) => `<div class="kind"><h2>${safe(title)}</h2><p class="quiet">${safe(about)}</p>${
+    now.length ? `<h3>Has the turn</h3><ul>${now.map((each) => row(`turn-${name}`, 0, each)).join('')}</ul>` : ''}${
+    next.length ? `<h3>Waiting for a turn</h3><ol>${next.map((each, at) => row(`turn-${name}`, at + 1, each)).join('')}</ol>` : ''}</div>`).join('')
+}
+
 function builds({ now, next, text, lack }) {
   if (!text) return ''
-  const row = (kind, place, { name, worker, since, waited, small }) => {
-    const title = workerOf(worker)?.title
-    const what = workerOf(worker) ? opener('build', worker, title ?? name) : `<span>${safe(name)}</span>`
-    const more = [title && safe(name), small && 'small', waited].filter(Boolean).join(', ')
-    return `<li class="item ${kind}${opens(worker)}"><div class="line tight">${place ? `<span class="quiet number">${place}</span>` : ''}${what}<span class="quiet number since">${tick(since)}</span></div>${
-      more ? `<p class="quiet small">${more}</p>` : ''}</li>`
-  }
   return `<h2>Builds</h2><p class="quiet">Workers building their own unfinished work. These are not landings.</p>${lack ? `<p class="why">Slow at the moment: ${safe(lack)}.</p>` : ''}${
-    now.length ? `<h3>Building</h3><ul>${now.map((each) => row('now', 0, each)).join('')}</ul>` : ''}${
-    next.length ? `<h3>Waiting for a turn to build</h3><ol>${next.map((each, at) => row('', at + 1, each)).join('')}</ol>` : ''}`
+    now.length ? `<h3>Building</h3><ul>${now.map((each) => row('build', 0, each)).join('')}</ul>` : ''}${
+    next.length ? `<h3>Waiting for a turn to build</h3><ol>${next.map((each, at) => row('build', at + 1, each)).join('')}</ol>` : ''}`
 }
 
 function lately(view) {
@@ -151,15 +159,17 @@ function show() {
   const missing = state.problem && MISSING[state.problem]
   if (missing) {
     draw('top', `<div class="lead"><div class="snake empty">${ring(0, false)}</div><div><h1>${missing[0]}</h1><div>${missing[1]}</div></div></div>`)
-    for (const id of ['now', 'waiting', 'builds', 'lately']) draw(id, '')
+    for (const id of ['now', 'waiting', 'builds', 'turns', 'lately']) draw(id, '')
     return
   }
   const view = viewOf(state.status, time())
   const building = buildsOf(state.builds ?? [], time(), state.lack)
-  draw('top', top(view, building.text))
+  const others = turnsOf(state.turns ?? [], time())
+  draw('top', top(view, besides(building, others)))
   draw('now', now(view))
   draw('waiting', waiting(view))
   draw('builds', builds(building))
+  draw('turns', turns(others))
   draw('lately', lately(view))
 }
 

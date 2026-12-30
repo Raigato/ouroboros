@@ -28,11 +28,25 @@ export async function readStatus(folder) {
   return { ...status, not_uploaded: status.not_uploaded?.length ?? null }
 }
 
-/** What the queue says about itself: how to call it in the project, and the folder where the builds have their tickets. */
+/** What the queue says about itself: how to call it in the project, the folder where the builds have their tickets, and the kinds of turns for
+ *  other programs. An older queue does not name the kinds: then their folders do. */
 export async function readAbout(folder) {
   const about = await readFile(path.join(folder, 'about.json'), 'utf8').then(JSON.parse).catch(() => null)
   const said = (value) => (typeof value === 'string' && value ? value : null)
-  return { call: said(about?.call), tickets: said(about?.tickets) }
+  const tickets = said(about?.tickets)
+  let turns = about?.turns
+  if (!Array.isArray(turns)) {
+    const there = tickets ? await readdir(path.join(tickets, 'turns'), { withFileTypes: true }).catch(() => []) : []
+    turns = there.filter((each) => each.isDirectory()).map((each) => ({ name: each.name }))
+  }
+  turns = turns.filter((each) => /^\w+$/.test(each?.name)).map(({ name, title, about: line }) => ({ name, title: said(title), about: said(line) }))
+  return { call: said(about?.call), tickets, turns }
+}
+
+/** The kinds of turns that somebody has or waits for, each with its tickets. */
+export async function readTurns({ tickets, turns }) {
+  const found = await Promise.all((tickets ? turns : []).map(async (each) => ({ ...each, tickets: await readBuilds(path.join(tickets, 'turns', each.name)) })))
+  return found.filter((each) => each.tickets.length)
 }
 
 /** Who builds and who waits to, in the order they asked. docs/files.md says what is in a ticket. */

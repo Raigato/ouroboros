@@ -36,7 +36,12 @@ const BUILDS = {
     build('search-hints', 300, null, 'small'), build('night-colours', 290, null), build('user-names', 150, null), build('parcel-choice', 70, null, 'small')],
   both: [build('shop-1a2b3c4d', 79, 79, 'landing'), build('faster-lists', 560, 131), build('winter-sale', 320, null)]
 }
-STATES.builds = STATES.empty
+const turn = (name, asked, began, worker = name) => ({ name, worker, main: false, asked: T - asked, began: began === null ? null : T - began, has: began !== null })
+const FILMS = { name: 'film', title: 'Films and pictures', about: 'Programs that draw on the graphics card. Two at most, so that it stays free for you.', tickets: [
+  turn('The picture maker', 520, 95, null), turn('winter-sale', 500, null), turn('The picture maker', 470, null, null), turn('night-colours', 410, null), turn('The picture maker', 390, null, null),
+  turn('user-names', 300, null), turn('The picture maker', 120, null, null), turn('order-forms', 65, null)] }
+BUILDS.turns = BUILDS.both
+STATES.builds = STATES.turns = STATES.empty
 STATES.both = { ...STATES.working, now: { ...working, steps: [step('rebase', 81, 79), step('build', 79, null)], tests: null } }
 STATES.several = STATES.working
 const WORKERS = {
@@ -53,7 +58,7 @@ window.orca = {
       ? { path: failure.log, cut: true, text: 'ok      orders/two-parcels\nFAILED  orders/voucher-once\n  expected 41.00, got 36.00\nFAILED  orders/voucher-total\n  expected 120.40, got 117.60\n797 passed, 2 failed' }
       : name === 'none' ? { problem: 'no project', status: null, builds: [], projects: [], project: null }
       : name === 'choose' ? { problem: 'unchosen', status: null, builds: [], projects: SEVERAL, project: null }
-      : { problem: null, call: 'python ouroboros.py', projects: name === 'several' ? SEVERAL : SEVERAL.slice(0, 1), project: 'one', builds: BUILDS[name] ?? [], workers: name === 'several' ? {} : WORKERS, lack: name === 'builds' ? 'memory is short' : null, status: STATES[name === 'log' ? 'failed' : name] }
+      : { problem: null, call: 'python ouroboros.py', projects: name === 'several' ? SEVERAL : SEVERAL.slice(0, 1), project: 'one', builds: BUILDS[name] ?? [], turns: name === 'turns' ? [FILMS] : [], workers: name === 'several' ? {} : WORKERS, lack: name === 'builds' ? 'memory is short' : null, status: STATES[name === 'log' ? 'failed' : name] }
   }
 }
 if (name === 'log') setTimeout(() => document.querySelector('button[data-branch]').click(), 300)

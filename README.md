@@ -82,7 +82,7 @@ A branch is checked with its own settings, so a branch may change them. Handing 
 
 ## The panel
 
-For Orca, an app for working with several coding agents: a panel in the right sidebar and an item in the status bar. It shows the queue of a project, with the task of each worker as the sidebar shows it. A click on a worker, or Enter, opens it. This repository is the plugin:
+For Orca, an app for working with several coding agents: a panel in the right sidebar and an item in the status bar. It shows the queue of a project, who builds, and who has or waits for a [turn](docs/settings.md#turnsname) for another heavy program, with the task of each worker as the sidebar shows it. A click on a worker, or Enter, opens it. This repository is the plugin:
 
     orca plugin install Raigato/ouroboros
 

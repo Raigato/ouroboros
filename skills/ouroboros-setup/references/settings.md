@@ -114,6 +114,7 @@ Turns for other heavy programs, such as a game that draws or a tool that needs t
 | `card_gb` | 0 | how much memory of the graphics card one needs |
 | `card_load`, `load` | 75, 90 | room is there only if the card and the processor are not busier than that, in percent |
 | `free_gb` | 4 | and so much memory is free |
+| `title`, `about` | | the heading in the panel, and a line below it that says what these programs are. Without a title it is the name |
 | `seconds` | 20 | between two starts while one runs, as a program that begins does not show yet what it needs |
 
 - `--card-gb 11` and `--minutes 5` count for this one time. `--as "a name"` is for programs that belong to no worktree; they can be started from any folder if they call the copy of the program in the project by its path.

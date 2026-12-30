@@ -87,6 +87,7 @@ code, pre { font-family: var(--orca-font-mono, monospace); font-size: 12px; }
 .opens button:not(.open) { position: relative; z-index: 1; }
 .one { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .small { font-size: 12px; }
+.kind + .kind { margin-top: 20px; }
 #said:not(:empty) { margin-top: 14px; }
 
 /* Now */

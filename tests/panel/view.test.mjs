@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { barOf, buildsOf, viewOf } from '../../panel/view.mjs'
+import { barOf, besides, buildsOf, turnsOf, viewOf } from '../../panel/view.mjs'
 
 const T = 1_000_000
 const result = (branch, state, ended) => ({ branch, title: branch, state, ended, commit: 'c'.repeat(40), tip: null, step: null, reason: null, log: null })
@@ -84,6 +84,21 @@ test('the builds: who builds since when, who waits, and nothing if nobody does',
   assert.deepEqual(view.next, [{ name: 'y', worker: 'y', since: '0:30', small: true }])
   assert.equal(view.text, '3 building, 1 waiting to build')
   assert.equal(buildsOf([], T).text, '')
+})
+
+test('turns for other programs: in the order they get it, and one entry for whoever waits several times', () => {
+  const turn = (name, asked, began, more) => ({ name, worker: name, main: false, asked, began, has: began !== null, ...more })
+  const kind = { name: 'game', title: null, about: null, tickets: [turn('Pictures', T - 500, T - 65, { worker: null }), turn('Pictures', T - 400, null, { worker: null }),
+    turn('x', T - 300, null), turn('Pictures', T - 200, null, { worker: null }), turn('x', T - 100, null), turn('shop', T - 30, null, { main: true, worker: null })] }
+  const [view] = turnsOf([kind], T)
+  assert.deepEqual([view.title, view.waiting], ['Game', 5])
+  assert.deepEqual(view.now, [{ name: 'Pictures', worker: null, since: 'for 1:05', waited: 'waited 7 min before' }])
+  assert.deepEqual(view.next, [{ name: 'x', worker: 'x', since: '5:00', times: 2 }, { name: 'Main checkout', worker: null, since: '0:30', times: 1 }, { name: 'Pictures', worker: null, since: '6:40', times: 2 }])
+  assert.equal(turnsOf([{ ...kind, title: 'Test games' }], T)[0].title, 'Test games')
+  const builds = buildsOf([{ name: 'y', main: false, kind: 'big', asked: T, began: T, builds: true }, { name: 'z', main: false, kind: 'big', asked: T, began: null, builds: false }], T)
+  assert.equal(besides(builds, [view]), '1 building, 6 waiting for a turn')
+  assert.equal(besides(buildsOf([], T), []), '')
+  assert.ok(barOf({ problem: null, status: status({}), turns: [kind] }, T).tooltip.includes('Game: 1 now, 5 waiting'))
 })
 
 test('builds are no work of the queue', () => {

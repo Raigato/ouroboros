@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { barOf, viewOf } from './view.mjs'
 import { workersOf } from './workers.mjs'
-import { queueFolder, readAbout, readBuilds, readLog, readReserved, readStatus } from './reader.mjs'
+import { queueFolder, readAbout, readBuilds, readLog, readReserved, readStatus, readTurns } from './reader.mjs'
 
 /** Between two looks at the date of the file, for what the watches do not tell. */
 const LOOK = 5000
@@ -23,8 +23,9 @@ export default function activate(orca) {
   let trouble = null
   let chosen = null
   let state = { problem: 'no project', status: null }
-  let about = { call: null, tickets: null }
+  let about = { call: null, tickets: null, turns: [] }
   let builds = []
+  let turns = [] // for other programs than builds: of each kind who has one and who waits
   let lack = null // what builds are short of
   let workers = new Map() // by the name of their folder: workspace, terminal, and what their task is called
   let met = 0
@@ -77,7 +78,7 @@ export default function activate(orca) {
 
   /** What the panel gets. It never hears of the projects without a queue, nor of the ids of workspaces and terminals. */
   const shown = () => ({
-    ...state, call: about.call, builds, lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad })),
+    ...state, call: about.call, builds, turns, lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad })),
     workers: Object.fromEntries([...workers].map(([name, { title }]) => [name, { title }]))
   })
 
@@ -107,7 +108,7 @@ export default function activate(orca) {
   async function choose() {
     const id = await orca.settings.get('project')
     chosen = projects.find((each) => each.id === id) ?? (projects.length === 1 ? projects[0] : null)
-    about = chosen ? await readAbout(chosen.folder) : { call: null, tickets: null }
+    about = chosen ? await readAbout(chosen.folder) : { call: null, tickets: null, turns: [] }
   }
 
   async function readQueue() {
@@ -139,16 +140,29 @@ export default function activate(orca) {
     if (!chosen || !about.tickets) return []
     const mine = []
     for (const { root, ...each } of await readBuilds(about.tickets)) {
-      const folder = await queueFolder(root).catch(() => null)
-      if (folder?.toLowerCase() === chosen.folder.toLowerCase()) mine.push(each)
+      if (await isHere(root)) mine.push(each)
     }
     return mine
+  }
+  const isHere = async (root) => (await queueFolder(root).catch(() => null))?.toLowerCase() === chosen.folder.toLowerCase()
+
+  /** The turns for other programs. All of the computer stand in one order, so those of other projects are shown too, but not named. */
+  async function turnsHere() {
+    if (!chosen) return []
+    return Promise.all((await readTurns(about)).map(async ({ tickets: all, ...kind }) => ({
+      ...kind,
+      tickets: await Promise.all(all.map(async ({ root, name, main, asked, began, builds: has }) => {
+        const own = !/[\\/]/.test(root) // It is a name, not a folder.
+        const here = !own && (await isHere(root))
+        return { name: own || here ? name : 'Another project', worker: here && !main ? name : null, main: here && main, asked, began, has }
+      }))
+    })))
   }
 
   /** Asks Orca who belongs to the entries that are shown. Without an answer they look as if they had no worker. */
   async function meetWorkers() {
     const { now, waiting = [], results = [] } = state.status ?? {}
-    const names = new Set([...(now?.branches ?? []), ...waiting, ...results].map((each) => each.worker).concat(builds.map((each) => !each.main && each.name)).filter(Boolean))
+    const names = new Set([...(now?.branches ?? []), ...waiting, ...results].map((each) => each.worker).concat(builds.map((each) => !each.main && each.name), turns.flatMap((kind) => kind.tickets.map((each) => each.worker))).filter(Boolean))
     if (Date.now() - met < LOOK_AT_WORKERS && [...names].every((name) => asked.has(name))) return
     met = Date.now()
     asked = names
@@ -192,6 +206,7 @@ export default function activate(orca) {
       follow(chosen?.folder ?? null)
       await readQueue()
       builds = await buildsHere()
+      turns = await turnsHere()
       lack = await shortage()
       await meetWorkers()
       if (ended) return

@@ -262,7 +262,7 @@ def a_few_lines_are_enough(p):
     assert p.queue("hand-in", "first")[0] == 1, "no settings, and it was handed in"
     assert p.queue("init", at=folder)[0] == 0 and 'main = "trunk"' in (folder / "ouroboros.toml").read_text("utf-8")
     python = f'"{sys.executable}"' if " " in sys.executable else sys.executable
-    p.write(folder, {"ouroboros.toml": f"main = 'trunk'\nbuild = '{python} build.py'\ntest = '{python} test.py'\n", ".gitignore": "/out\n",
+    p.write(folder, {"ouroboros.toml": f"main = 'trunk'\nbuild = '{python} build.py'\ntest = '{python} test.py'\n[turns.film]\ntitle = 'Films'\n", ".gitignore": "/out\n",
                      "build.py": "open('out', 'w').write('1')\n", "test.py": "assert open('out').read() == '1'\nassert open('data').read() != 'bad'\n", "data": "good"})
     assert p.queue("settings", at=folder)[1].strip().splitlines()[-1].startswith("ouroboros.toml is right")
     p.write(p.folder, {"new.toml": "minutes = 5\n"})
@@ -271,6 +271,7 @@ def a_few_lines_are_enough(p):
     p.commit(folder, "Use the queue")
     code, said = p.queue("hand-in", "first", "--wait")
     assert code == 0 and "on trunk as" in said, said + p.log()
+    p.until(lambda: json.loads((p.home / "about.json").read_text("utf-8"))["turns"] == [{"name": "film", "title": "Films", "about": None}])      # for the panel
     p.git("worktree", "add", "-q", "-b", "second", str(p.folder / "second"))
     p.more(p.folder / "second", {"data": "bad"}, "Bad data", renew=False)
     code, said = p.queue("hand-in", "second", "--wait")

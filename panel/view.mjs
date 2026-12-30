@@ -90,14 +90,49 @@ export function buildsOf(all, time, lack = null) {
   const now = builds.filter((each) => each.builds)
   const next = builds.filter((each) => !each.builds)
   return {
-    now: now.map((each) => {
-      const waited = each.began ? Math.floor((each.began - each.asked) / 60) : 0
-      return { name: name(each), worker: each.main ? null : each.name, since: each.began ? `for ${clock(time - each.began)}` : '', waited: waited > 0 ? `waited ${waited} min before` : '' }
-    }),
+    now: now.map((each) => ({
+      name: name(each), worker: each.main ? null : each.name, since: each.began ? `for ${clock(time - each.began)}` : '', waited: waitedBefore(each)
+    })),
     lack: now.length ? lack : null,
     next: next.map((each) => ({ name: name(each), worker: each.main ? null : each.name, since: clock(time - each.asked), small: each.kind === 'small' })),
     text: [now.length && `${now.length} building`, next.length && `${next.length} waiting to build`].filter(Boolean).join(', ')
   }
+}
+
+/** The turns for other programs, of each kind who has one and who waits, in the order they get it. Whoever waits several times is one entry
+ *  with its number, as only the first one counts in the order; and while the same one has a turn, the others go first. */
+export function turnsOf(kinds, time) {
+  return kinds.map(({ name, title, about, tickets }) => {
+    const who = (each) => ({ name: each.main ? 'Main checkout' : each.name, worker: each.worker })
+    const has = tickets.filter((each) => each.has)
+    const waiting = tickets.filter((each) => !each.has)
+    const next = new Map()
+    for (const each of waiting) {
+      const { name: key, worker } = who(each)
+      if (next.has(key)) next.get(key).times++
+      else next.set(key, { name: key, worker, since: clock(time - each.asked), times: 1 })
+    }
+    const busy = new Set(has.map((each) => who(each).name))
+    return {
+      name,
+      title: title ?? name[0].toUpperCase() + name.slice(1),
+      about: about ?? 'Programs that take turns, so that the computer has room for each.',
+      now: has.map((each) => ({ ...who(each), since: `for ${clock(time - (each.began ?? each.asked))}`, waited: waitedBefore(each) })),
+      next: [...next.values()].sort((a, b) => busy.has(a.name) - busy.has(b.name)),
+      waiting: waiting.length
+    }
+  })
+}
+
+function waitedBefore({ asked, began }) {
+  const minutes = began ? Math.floor((began - asked) / 60) : 0
+  return minutes > 0 ? `waited ${minutes} min before` : ''
+}
+
+/** Who is busy besides the landings, in a few words. */
+export function besides(builds, turns) {
+  const waits = builds.next.length + turns.reduce((sum, each) => sum + each.waiting, 0)
+  return [builds.now.length && `${builds.now.length} building`, waits && `${waits} waiting for a turn`].filter(Boolean).join(', ')
 }
 
 /** The same in the few words of a status bar. They have to say what it is to somebody who does not know the queue. Red is only for a
@@ -108,8 +143,9 @@ export function barOf(state, time) {
   const failed = view.failed ? `${count(view.failed, 'branch', 'branches')} failed and not landed since` : ''
   const waits = view.waiting.length ? `${count(view.waiting.length, 'branch waits', 'branches wait')} to land` : ''
   const building = buildsOf(state.builds ?? [], time).text
+  const turns = turnsOf(state.turns ?? [], time).map((each) => `${each.title}: ${each.now.length} now, ${each.waiting} waiting`)
   const item = (text, tone, ...parts) =>
-    ({ text: `🐍 ${text}`, tone, tooltip: ['Ouroboros, the landing queue', ...parts, failed, building && `Builds of workers: ${building}`].filter(Boolean).join('. ').slice(0, 256) })
+    ({ text: `🐍 ${text}`, tone, tooltip: ['Ouroboros, the landing queue', ...parts, failed, building && `Builds of workers: ${building}`, ...turns].filter(Boolean).join('. ').slice(0, 256) })
   if (view.state === 'stopped') return item('Queue stopped', 'danger', `Stopped. Start it again: ${startOf(state)}`, waits)
   if (view.state === 'working') {
     const { branches, step, progress } = view.landing

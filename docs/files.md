@@ -7,7 +7,7 @@ In the folder `ouroboros` of the common git folder, `.git/ouroboros` of the main
 | File | What is in it |
 |---|---|
 | `status.json` | what there is to show, see below. Written anew at each change, and every two seconds while something lands |
-| `about.json` | `call`: how the program is called in the project; `tickets`: the folder of the build tickets; `main`; `version` |
+| `about.json` | `call`: how the program is called in the project; `tickets`: the folder of the build tickets; `turns`: `name`, `title` and `about` of each kind of [turn](settings.md#turnsname), the last two as in the settings or null; `main`; `version` |
 | `runner.log` | what the queue did, with times |
 | `logs/` | what the commands of each landing said. The last 60 |
 | `history.jsonl` | how every branch ended |
@@ -34,4 +34,4 @@ Times are seconds since 1970.
 
 Every build that runs or waits has a file in the folder of the tickets. Its name is the time of asking, in tenths of a microsecond since the year 1 with 19 digits, then `-` and the process id. In it, with `|` between: the folder of the worktree, `True` if that is the main checkout, the time as `HH:MM`, `small`, `big` or `landing`, and, once it builds, the second when that began. A ticket whose process has ended does not count. `start/reserved` is how much memory is reserved, in percent, written while somebody waits.
 
-The [turns for other programs](settings.md#turnsname) have the same tickets, each kind in its folder `turns/<name>` there. In place of `small` or `big` they say how many GB of the graphics card's memory the program needs.
+The [turns for other programs](settings.md#turnsname) have the same tickets, each kind in its folder `turns/<name>` there. In place of `small` or `big` they say how many GB of the graphics card's memory the program needs, and in place of the worktree there can be a name. Of several tickets of the same worktree or name only the first one counts in the order.

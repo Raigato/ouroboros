@@ -213,3 +213,21 @@ test('without an answer of Orca about the workers the queue is shown all the sam
   const got = await worker.request('status.get')
   assert.deepEqual([got.workers, got.problem, got.status.waiting.length], [{}, null, 1])
 })
+
+test('reads the turns for other programs, with the words of the settings, and names nobody of another project', async () => {
+  const folder = path.join(tickets, 'turns', 'game')
+  await mkdir(folder, { recursive: true })
+  await another('second', status({}))
+  const ticket = (second, who, began = '') => writeFile(path.join(folder, `0${1_798_629_000 + second + 62_135_596_800}0000000-${process.pid}`), `${who}|False|12:11|3${began && `|${began}`}`)
+  await ticket(1, 'Pictures', '1798629500')
+  await ticket(2, path.join(root, 'second'))
+  await ticket(3, path.join(root, 'game'))
+  await write(status({}))
+  await start()
+  await writeFile(path.join(queue, 'about.json'), JSON.stringify({ tickets }))
+  const older = (await worker.request('status.get')).turns
+  assert.deepEqual(older.map(({ name, title, about }) => [name, title, about]), [['game', null, null]], 'a queue that does not name the kinds yet')
+  assert.deepEqual(older[0].tickets.map(({ name, worker: who, has }) => [name, who, has]), [['Pictures', null, true], ['Another project', null, false], ['game', 'game', false]])
+  await writeFile(path.join(queue, 'about.json'), JSON.stringify({ tickets, turns: [{ name: 'film', title: null, about: null }, { name: 'game', title: 'Test games', about: 'They draw.' }, { name: '..' }] }))
+  assert.deepEqual((await worker.request('status.get')).turns.map(({ name, title, about }) => [name, title, about]), [['game', 'Test games', 'They draw.']])
+})

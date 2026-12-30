@@ -190,7 +190,7 @@ def rules_for_builds(value, where):
 
 def rules_for_a_turn(value, where):
     return a_table(value, where, at_most=(a_count, 1), minutes=(a_number, 30), patience=(a_number, 10), seconds=(a_number, 20), free_gb=(a_number, 4),
-                   load=(a_number, 90), card_gb=(a_number, 0), card_load=(a_number, 75))
+                   load=(a_number, 90), card_gb=(a_number, 0), card_load=(a_number, 75), title=(a_text, None), about=(a_text, None))
 
 
 def a_limit(value, where):
@@ -515,7 +515,9 @@ def write_status():
     main = git("rev-parse", "--short", REF, at=COMMON)
     left = try_git("log", "--format=%h %s", f"refs/remotes/origin/{BRANCH}..{REF}", at=COMMON)
     took = [old["seconds"] for old in ended if old["state"] == "landed" and old.get("tip") and old["seconds"]][:10]
-    about = {"call": CALL, "tickets": str(ticket_folder(settings_of_main())), "main": BRANCH, "version": VERSION}
+    settings = settings_of_main()
+    about = {"call": CALL, "tickets": str(ticket_folder(settings)), "main": BRANCH, "version": VERSION,
+             "turns": [{"name": name, "title": rule.title, "about": rule.about} for name, rule in settings.turns.items()]}
     if read_json(HOME / "about.json") != about:        # where the panel finds the rest
         write_json(HOME / "about.json", about)
     write_json(HOME / "status.json", {
