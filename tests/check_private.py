@@ -37,6 +37,10 @@ def own_words(folder):
     for key in ("user.name", "user.email"):     # of the computer, not of this repository, which may have public ones
         said = subprocess.run(["git", "config", "--global", key], capture_output=True, encoding="utf-8", **QUIET).stdout.strip()
         found |= {"=" + said} if said else set()
+    # The account that the project is published from is public by that.
+    address = subprocess.run(["git", "config", "remote.origin.url"], cwd=folder, capture_output=True, encoding="utf-8", **QUIET).stdout.strip()
+    account = re.search(r"github\.com[:/]([\w-]+)/", address)
+    found -= {each for each in found if account and each[1:].lower() == account[1].lower()}
     file = Path(os.environ.get("OUROBOROS_PRIVATE_WORDS") or git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip() + "/private-words")
     listed = [line.strip() for line in file.read_text("utf-8").splitlines()] if file.exists() else []
     return found | {line for line in listed if line and not line.startswith("#")}, len([line for line in listed if line and not line.startswith("#")]), file
