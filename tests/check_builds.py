@@ -189,15 +189,33 @@ def who_must_wait(p):
         ("and its second one keeps nobody from the place", "a 1, a 0, b 0", "b", None),
         ("Nobody goes beside another one while the computer is wanted elsewhere", "a 1, b 0 alone", "b", "a has the turn"),
     ]
-    rule = SimpleNamespace(at_most=2)
+    rule = ouroboros.understand("[turns.game]\nat_most = 2").turns["game"]
     for what, queue, mine, wanted in cases:
         queue, alone = queue.removesuffix(" alone"), queue.endswith("alone")
-        made = [SimpleNamespace(name=str(place), root=f"/some/{each.split()[0]}", main=False, builds=each.endswith("1")) for place, each in enumerate(queue.split(", "))]
+        made = [SimpleNamespace(name=str(place), root=f"/some/{each.split()[0]}", main=False, builds=each.endswith("1"), kind="11") for place, each in enumerate(queue.split(", "))]
         last = [each.name for each in made if each.root.endswith(mine)][-1]
         answer = ouroboros.must_wait(made, last, rule, alone)
         assert answer == wanted, f"{what}: {answer}"
     made = [SimpleNamespace(name=str(place), root=f"/some/{each}", builds=each == "b") for place, each in enumerate("aabcac")]
     assert [each.name for each in ouroboros.as_they_go(made)] == list("203145"), "status shows them in the order they go"
+
+
+def last_place_for_small_ones(p):
+    """With big_gb, in the order they came: name, GB, whether it has the turn."""
+    usual, two_big = (ouroboros.understand(f"[turns.game]\nat_most = {places}\nbig_gb = 6\n{more}").turns["game"] for places, more in ((3, ""), (4, "at_most_big = 2")))
+    single = ouroboros.understand("[turns.game]\nbig_gb = 6").turns["game"]
+    last = "it is big, and the last place is for small ones"
+    for what, rule, queue, wanted in [
+        ("Three small ones", usual, "a 3 1, b 3 1, c 3 0", None), ("No fourth one", usual, "a 3 1, b 3 1, c 3 1, d 3 0", "a and b and c have the turn"),
+        ("A big one first", usual, "a 10 0", None), ("A big one beside a small one", usual, "a 3 1, b 10 0", None),
+        ("The third place is not for a big one", usual, "a 3 1, b 3 1, c 10 0", last), ("As much as big_gb is big", usual, "a 3 1, b 3 1, c 6 0", last),
+        ("Never two big ones", usual, "a 10 1, b 6 0", "it is big, and so is a, which has the turn"), ("Two small ones beside a big one", usual, "a 10 1, b 3 1, c 5.9 0", None),
+        ("Nobody overtakes a big one", usual, "a 3 1, b 3 1, c 10 0, d 3 0", "1 waiting before this one"),
+        ("Two big ones, if the settings say so", two_big, "a 10 1, b 10 0", None), ("but not three", two_big, "a 10 1, b 10 1, c 10 0", "it is big, and so are a and b, which have the turn"),
+        ("A single place is for all", single, "a 10 0", None)]:
+        made = [SimpleNamespace(name=str(place), root=f"/some/{name}", main=False, builds=has == "1", kind=needs) for place, (name, needs, has) in enumerate(each.split() for each in queue.split(", "))]
+        answer = ouroboros.must_wait(made, made[-1].name, rule, False)
+        assert answer == wanted, f"{what}: {answer}"
 
 
 def room_on_the_card(p):
@@ -214,6 +232,15 @@ def room_on_the_card(p):
             ("But it does not matter once that one is gone", (50, 3, 16), 3, [], 5, None)]:
             ouroboros.card = lambda: card
             answer = ouroboros.lacks(queue, rule, limit, needs, since)
+            assert wanted in answer if wanted else answer is None, f"{what}: {answer}"
+        big, some = ouroboros.understand("[turns.game]\nat_most = 3\nbig_gb = 6").turns["game"], [SimpleNamespace(builds=True, kind="10"), SimpleNamespace(builds=True, kind="3")]
+        for what, rule_, used, running, wanted in [
+            ("Those who run have not taken their memory yet", big, 2, some, "is full: those who have the turn need 13 of 16 GB, 3 more"),
+            ("Without big_gb only the card counts", rule, 2, some, None), ("There is room for what they say", big, 2, some[:1], None),
+            ("It is full, whatever they say", big, 12, some[1:], "is full: 12 of 16 GB are in use, 3 more"),
+            ("Who waits has not taken anything", big, 2, [SimpleNamespace(builds=False, kind="10"), *some[1:]], None)]:
+            ouroboros.card = lambda: (50, used, 16)
+            answer = ouroboros.lacks(running, rule_, limit, 3, 99)
             assert wanted in answer if wanted else answer is None, f"{what}: {answer}"
         ouroboros.card, ouroboros.processor = lambda: None, lambda: 95
         assert "the processor is busy" in ouroboros.lacks([], rule, limit, 0, 99)
@@ -276,6 +303,34 @@ def turn_for_a_program(p):
     assert not list(folder.glob("*-*")), "a ticket is left"
 
 
+def one_start_after_the_other(p):
+    """Three that ask in the same moment, with a place for each: each start is seen before the next one, so what the first one needs shows by then."""
+    said, seen = times([p.start("turn", "game", "--as", who, "--", "python", "-u", "-c", SLEEP, "14", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                        for who in ("one", "two", "three")])
+    starts = sorted(start for start, _ in seen)
+    assert all(later - earlier >= 3 for earlier, later in zip(starts, starts[1:])), f"{starts} {said}"
+    assert starts[-1] < min(end for _, end in seen), f"all three at once: {seen} {said}"
+
+
+def looks_again_before_it_starts(p):
+    """Another one begins between the look at the card and the start: then it waits, as what that one needs does not show yet."""
+    settings = ouroboros.understand("[turns.game]\nat_most = 3\nfree_gb = 0\nload = 100\ncard_load = 100")
+    since, folder = [99, 99, 0, 0, 0], p.folder / "turns"
+    before = ouroboros.since_start, ouroboros.turn_folder, ouroboros.settings_of_main, ouroboros.is_wanted_elsewhere
+    try:
+        ouroboros.since_start = lambda _: since.pop(0) if since else 99
+        ouroboros.turn_folder, ouroboros.settings_of_main, ouroboros.is_wanted_elsewhere = lambda *_: folder, lambda: settings, lambda _: False
+        folder.mkdir()
+        other = ouroboros.Ticket(folder / f"{1:019}-{os.getpid()}")
+        other.write(f"other|False|12:00|3|{int(time.time())}")
+        held = ouroboros.wait_for_turn("game", settings, "mine", 0, lambda: False, lambda _: None)
+        held.close()
+        other.close()
+        assert not since, f"it did not look again: {since}"
+    finally:
+        ouroboros.since_start, ouroboros.turn_folder, ouroboros.settings_of_main, ouroboros.is_wanted_elsewhere = before
+
+
 def turn_that_is_held(p):
     """For scripts that start the program themselves: until their input ends, or the process they name, and never longer than it may take."""
     folder = p.tickets / "turns/game"
@@ -325,10 +380,11 @@ def follows_new_rules(p):
 
 follows_new_rules.project = {"files": {"a": "a\n", "ouroboros.toml": LATE.replace("patience", "minutes = 30\npatience = 10 #")}}
 turn_for_a_program.project = turn_that_is_held.project = {"files": {"a": "a\n", "ouroboros.toml": GAME}}
+one_start_after_the_other.project = {"files": {"a": "a\n", "ouroboros.toml": GAME.replace("at_most = 1\nseconds = 0", "at_most = 3\nseconds = 4")}}
 goes_on_without_room.project = {"files": {"a": "a\n", "ouroboros.toml": LATE}}
 
 CASES = [whose_turn, in_order, with_room, ends_with_its_program, answers_like_the_command, shown_apart_from_landings,
-         who_must_wait, room_on_the_card, turn_for_a_program, turn_that_is_held, goes_on_without_room, follows_new_rules]
+         who_must_wait, last_place_for_small_ones, room_on_the_card, looks_again_before_it_starts, turn_for_a_program, one_start_after_the_other, turn_that_is_held, goes_on_without_room, follows_new_rules]
 
 if __name__ == "__main__":
     sys.exit(play_all(CASES))

@@ -189,8 +189,13 @@ def rules_for_builds(value, where):
 
 
 def rules_for_a_turn(value, where):
-    return a_table(value, where, at_most=(a_count, 1), minutes=(a_number, 30), patience=(a_number, 10), seconds=(a_number, 20), free_gb=(a_number, 4),
-                   load=(a_number, 90), card_gb=(a_number, 0), card_load=(a_number, 75), title=(a_text, None), about=(a_text, None))
+    rule = a_table(value, where, at_most=(a_count, 1), minutes=(a_number, 30), patience=(a_number, 10), seconds=(a_number, 20), free_gb=(a_number, 4),
+                   load=(a_number, 90), card_gb=(a_number, 0), card_load=(a_number, 75), title=(a_text, None), about=(a_text, None),
+                   big_gb=(a_number, None), at_most_big=(a_count, None))
+    if rule.at_most_big and rule.big_gb is None:
+        raise Wrong(f"{where}.at_most_big needs big_gb, which says from how many GB on a program is big.")
+    rule.at_most_big = rule.at_most_big or 1
+    return rule
 
 
 def a_limit(value, where):
@@ -943,11 +948,15 @@ def build(small, asker, words):
 #
 # Such as games that draw, and whatever else needs the graphics card. Each kind has a name, rules in the settings, and tickets like those of
 # the builds in a folder of its own; in place of small or big they say how many GB of the card's memory the program needs. The order is strict:
-# whoever needs much is not overtaken by those who need little, or it would never find room.
+# whoever needs much is not overtaken by those who need little, or it would never find room. With big_gb the last place is only for small ones.
 
 
 def turn_folder(settings, name):
     return ticket_folder(settings) / "turns" / name
+
+
+def is_big(ticket, rule):
+    return rule.big_gb is not None and float(ticket.kind or 0) >= rule.big_gb
 
 
 def must_wait(queue, mine, rule, alone):
@@ -963,17 +972,30 @@ def must_wait(queue, mine, rule, alone):
     running = [name_of_build(each) for each in queue if each.builds]
     if len(running) >= (1 if alone else rule.at_most):
         return f"{' and '.join(running)} {'has' if len(running) == 1 else 'have'} the turn"
+    if is_big(me, rule):
+        if len(big := [name_of_build(each) for each in queue if each.builds and is_big(each, rule)]) >= rule.at_most_big:
+            return f"it is big, and so {'is' if len(big) == 1 else 'are'} {' and '.join(big)}, which {'has' if len(big) == 1 else 'have'} the turn"
+        if running and len(running) >= rule.at_most - 1:
+            return "it is big, and the last place is for small ones"
     return None
+
+
+def just_started(queue, rule, since):
+    return any(each.builds for each in queue) and since < rule.seconds
 
 
 def lacks(queue, rule, limit, needs, since):
     """What the computer lacks for one more, in a few words, or None."""
-    if any(each.builds for each in queue) and since < rule.seconds:
+    if just_started(queue, rule, since):
         return "another one has just started"
     if (free := memory()[0]) < rule.free_gb:
         return f"memory is short: {free:.0f} GB are free, {rule.free_gb:g} are needed"
     if has := card():
         busy, used, there = has
+        # A program may take its memory only a minute after its start: until the card shows it, what it has said counts.
+        said = sum(float(each.kind or 0) for each in queue if each.builds) if rule.big_gb is not None else 0
+        if needs and said > used and said + needs > there * limit.card_memory / 100:
+            return f"the graphics card is full: those who have the turn need {said:.0f} of {there:.0f} GB, {needs:g} more are needed"
         if needs and used + needs > there * limit.card_memory / 100:
             return f"the graphics card is full: {used:.0f} of {there:.0f} GB are in use, {needs:g} more are needed"
         if busy > rule.card_load:
@@ -1010,7 +1032,9 @@ def wait_for_turn(name, settings, who, needs, gone, tell):
                 late = why and time.time() - first >= rule.patience * MINUTE and not any(each.builds for each in queue)
                 if good >= 2 or late:
                     with one_start(folder) as last:
-                        if not must_wait(tickets(folder, clear=True), mine, rule, alone):
+                        # Looked at again, as another one may have begun since: what it needs does not show yet.
+                        queue = tickets(folder, clear=True)
+                        if not must_wait(queue, mine, rule, alone) and not just_started(queue, rule, since_start(folder)):
                             begins(held, last)
                             if late:
                                 tell(f"No room for {rule.patience:g} minutes, so it goes on all the same, alone: {why}.")
@@ -1103,6 +1127,10 @@ def turns():
         queue = tickets(folder := turn_folder(settings, name))
         first = next((each for each in queue if not each.builds and not must_wait(queue, each.name, rule, False)), None)
         why = first and (lacks(queue, rule, settings.limit, float(first.kind or 0), since_start(folder)) or "it is the next one")
+        # That others have the turn shows by itself. That a place is free, but not for a big one, does not.
+        first = next((each for each in as_they_go(queue) if not each.builds), None)
+        if not why and first and is_big(first, rule) and sum(each.builds for each in queue) < rule.at_most:
+            why = must_wait(queue, first.name, rule, False)
         found += [(name, as_they_go(queue), why)] if queue else []
     return found
 
