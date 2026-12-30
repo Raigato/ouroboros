@@ -105,6 +105,15 @@ So that the computer stays usable while others work on it. This table and the tu
 
 A script that starts heavy programs without the queue can put itself under the limit with `python ouroboros.py limit --for <its process id>`, before it starts them. It may stand in any folder if it calls the copy of the program in the project by its path. In Git Bash on Windows the process id is `$(cat /proc/$$/winpid)`, as `$$` is one of its own.
 
+## `[first]`
+
+Work that stands before all other work that waits: landings, builds and turns. It stops nothing that runs, and others start beside it. If it finds no room for its turn, a program that surely ends in time may use the free place. `status` says why something goes first. For example, so that work on the queue itself does not wait: `files = ["ouroboros.py", "ouroboros.toml"]`.
+
+| Setting | Usual | What it says |
+|---|---|---|
+| `files` | none | a branch or a worktree goes first if it changes one of these against main, and besides them only what stands under `no_title`, `no_build` or the generated files. What is not committed yet counts too. Only the settings of main count, so nobody lets their own work go first |
+| `why` | "it changes what the settings let go first" | the reason that `status` shows |
+
 ## `[turns.<name>]`
 
 Turns for other heavy programs, such as a game that draws or a tool that needs the whole graphics card. Give each kind a name, for example `[turns.game]`, and run it with `python ouroboros.py turn game -- the-program its-arguments`. It waits, runs the program at a low priority, and ends with its exit code. The order is strict, so that nobody has to wait for ever; only a big program may be passed, and not for long: `pass_big`. Each worktree has one turn at a time. `status` shows who is running, who waits, and why.
@@ -114,17 +123,20 @@ Turns for other heavy programs, such as a game that draws or a tool that needs t
 | `at_most` | 1 | how many at once. While a program of `slow_while` runs, never more than one |
 | `big_gb` | | from how many GB of the card's memory on a program counts as big. The last of the places is then only for small ones: with `at_most = 3`, a big one starts beside one other at most. Also, as long as the card shows less than the running ones have said they need, what they have said counts, as some take their memory only a minute after their start. Without it all are alike |
 | `at_most_big` | 1 | how many big ones at once. Only together with `big_gb` |
-| `pass_big` | 5 | minutes. While a big one is the first to wait, and cannot start because of the last place, another big one or the memory of the card, small ones may start before it, in their own order. After so long nobody does, so the places empty until it has room. 0: never. A small one is never passed. Only together with `big_gb` |
+| `pass_big` | 5 | minutes. While a big one is the first to wait, and cannot start because of the last place, another big one or the memory of the card, small ones may start before it, in their own order. After so long nobody does, so the places empty until it has room. 0: never. A small one is never passed, but for a measurement and for work that [goes first](#first). Only together with `big_gb` |
 | `minutes` | 30 | after that the turn is over, and a program that was started by `turn` is ended |
 | `patience` | 10 | minutes. If the next one finds no room for so long, it goes on all the same, as soon as no other one runs |
 | `card_gb` | 0 | how much memory of the graphics card one needs |
 | `card_load`, `load` | 75, 90 | room is there only if the card and the processor are not busier than that, in percent |
 | `free_gb` | 4 | and so much memory is free |
+| `disturbs` | none | patterns for programs that spoil a measurement although they have no turn. Each is searched in the name of a running program, then its command line, then ` (on the graphics card)` if it computes there, which only NVIDIA cards say |
+| `give_up` | 5 | minutes. A measurement that is the next one and finds no room or no quiet for so long ends with 1, as everybody waits for it |
 | `title`, `about` | | the heading in the panel, and a line below it that says what these programs are. Without a title it is the name |
 | `seconds` | 20 | between two starts while one runs, as a program that begins does not show yet what it needs |
 
 - `--card-gb 11` and `--minutes 5` count for this one time. `--as "a name"` is for programs that belong to no worktree; they can be started from any folder if they call the copy of the program in the project by its path.
 - A script that has to start the program itself takes `turn game --hold`. It says `TURN` when it is time, and the turn ends when its input is closed. If a process id is written to its input, the turn lasts until that process has ended.
+- `--alone` is for a measurement: it begins when nothing else has a turn of this name, and nobody begins beside it. While it waits, a program behind it may start if its `--minutes` end before those of the one that runs longest, so the latest moment for the measurement never moves. If that one ends early, the measurement can still begin later than it would have. So name honest minutes; without them `minutes` counts.
 - Within a turn, the variable `OUROBOROS_TURNS` has its name, and asking for it again gives it at once.
 
 ## New settings and an old program

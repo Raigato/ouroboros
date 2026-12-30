@@ -28,6 +28,11 @@ run = ["python", "tests/check_builds.py"]
 show = "^FAILED"
 
 [[test]]
+name = "measurements"
+run = ["python", "tests/check_measuring.py"]
+show = "^FAILED"
+
+[[test]]
 name = "queue"
 run = ["python", "tests/check_queue.py"]
 minutes = 30

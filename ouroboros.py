@@ -191,12 +191,18 @@ def rules_for_builds(value, where):
 def rules_for_a_turn(value, where):
     rule = a_table(value, where, at_most=(a_count, 1), minutes=(a_number, 30), patience=(a_number, 10), seconds=(a_number, 20), free_gb=(a_number, 4),
                    load=(a_number, 90), card_gb=(a_number, 0), card_load=(a_number, 75), title=(a_text, None), about=(a_text, None),
-                   big_gb=(a_number, None), at_most_big=(a_count, None), pass_big=(a_number, None))
+                   big_gb=(a_number, None), at_most_big=(a_count, None), pass_big=(a_number, None),
+                   disturbs=(some_texts, []), give_up=(a_number, 5))
+    rule.disturbs = [a_pattern(each, f"{where}.disturbs") for each in rule.disturbs]
     for name in ("at_most_big", "pass_big"):
         if getattr(rule, name) is not None and rule.big_gb is None:
             raise Wrong(f"{where}.{name} needs big_gb, which says from how many GB on a program is big.")
     rule.at_most_big, rule.pass_big = rule.at_most_big or 1, 5 if rule.pass_big is None else rule.pass_big
     return rule
+
+
+def what_goes_first(value, where):
+    return a_table(value, where, files=(some_texts, []), why=(a_text, "it changes what the settings let go first"))
 
 
 def a_limit(value, where):
@@ -219,7 +225,7 @@ def understand(content, where=FILE):
         found = a_table(value, "", main=(a_text, None), build=(a_build, None), test=(many(a_test), []), generated=(many(generated_files), []), no_build=(some_texts, []),
                         no_title=(some_texts, ["docs/", "doc/", "tests/", "test/", "README*", "CHANGELOG*"]), slow_while=(some_texts, []), at_once=(a_count, 4),
                         environment=(table_of(a_text), {}), builds=(rules_for_builds, rules_for_builds({}, "builds")),
-                        limit=(a_limit, a_limit({}, "limit")), turns=(table_of(rules_for_a_turn), {}))
+                        limit=(a_limit, a_limit({}, "limit")), first=(what_goes_first, what_goes_first({}, "first")), turns=(table_of(rules_for_a_turn), {}))
         if strange := [name for name in found.turns if not re.fullmatch(r"\w+", name)]:
             raise Wrong(f"turns.{strange[0]}: the name of a turn is one word.")
         names_ = [one.name for one in found.test]
@@ -252,6 +258,7 @@ def settings_here():
     found = understand(file.read_text("utf-8-sig")) if file.exists() else main
     for name in {"limit", "turns"} & main.said:
         setattr(found, name, getattr(main, name))
+    found.first = main.first        # also if main names nothing: no branch lets itself go first
     return found
 
 
@@ -261,6 +268,15 @@ def fits(patterns):
     ready = [re.compile("".join(parts.get(part) or re.escape(part) for part in re.split(r"(\*\*/|\*\*|\*|\?)", each)) + (".*" if each.endswith("/") else ""), re.DOTALL)
              for each in patterns]
     return lambda name: any(each.fullmatch(name) for each in ready)
+
+
+def goes_first(settings, changed):
+    """Whether work that changes these files stands before all other work that waits, in every line. It has to be that work alone: whatever else it
+    changes may only be what does not say what a branch brings, such as docs and tests."""
+    if not settings.first.files:
+        return False
+    named, beside = fits(settings.first.files), fits([*settings.no_title, *settings.no_build, *settings.written])
+    return any(map(named, changed)) and all(named(each) or beside(each) for each in changed)
 
 
 # ---------------------------------------------------------------- Git
@@ -293,6 +309,17 @@ def is_in(commit, other):
 
 def names(*arguments, at=None):
     return [name for name in raw_git(*arguments, "-z", at=at).split("\0") if name]
+
+
+def checkout_goes_first(settings, top):
+    """Whether the work in a worktree does, with what is not committed yet."""
+    if not settings.first.files or same(str(top), str(MAIN)):
+        return False
+    try:
+        base = git("merge-base", "HEAD", REF, at=top)
+        return goes_first(settings, [*names("diff", "--name-only", base, at=top), *names("ls-files", "--others", "--exclude-standard", at=top)])
+    except RuntimeError:        # this folder belongs to another project
+        return False
 
 
 def one_line(commit):
@@ -416,8 +443,24 @@ def waiting_file(branch):
 
 
 def waiting():
-    found = [read_json(file) for file in (HOME / "waiting").glob("*.json")]
-    return sorted((entry for entry in found if entry), key=lambda entry: entry["at"])
+    """The branches that wait or are at work, in their order."""
+    found = [entry for file in (HOME / "waiting").glob("*.json") if (entry := read_json(file))]
+    settings = settings_of_main() if found else None
+    return sorted(found, key=lambda entry: (not branch_goes_first(settings, entry["commit"]), entry["at"]))
+
+
+CHANGED = {}        # by commit
+
+
+def branch_goes_first(settings, commit):
+    if not settings.first.files:
+        return False
+    if commit not in CHANGED:
+        try:
+            CHANGED[commit] = names("diff", "--name-only", f"{REF}...{commit}", at=COMMON)
+        except RuntimeError:        # it shares nothing with main, which its landing will say
+            CHANGED[commit] = []
+    return goes_first(settings, CHANGED[commit])
 
 
 def still_waits(entry):
@@ -530,7 +573,8 @@ def write_status():
         "written": time.time(),
         "alive": now.get("alive"),
         "now": {"branches": at_it, "began": now["began"], "steps": now["steps"], "tests": now.get("tests"), "short": now.get("short")} if busy and now.get("steps") else None,
-        "waiting": [{**{key: entry[key] for key in ("branch", "title", "worker", "commit")}, "since": entry["at"], "held": entry.get("held"), "again": entry.get("again")}
+        "waiting": [{**{key: entry[key] for key in ("branch", "title", "worker", "commit")}, "since": entry["at"], "held": entry.get("held"), "again": entry.get("again"),
+                     "first": settings.first.why if branch_goes_first(settings, entry["commit"]) else None}
                     for entry in queue if entry["branch"] not in busy],
         "results": [{key: old.get(key) for key in ("branch", "title", "worker", "state", "commit", "tip", "step", "reason", "log", "ended", "seconds")} for old in ended[:20]],
         "usual_seconds": round(statistics.median(took)) if took else None,
@@ -657,6 +701,37 @@ def is_wanted_elsewhere(programs):
     return any(fnmatch.filter(running, each.lower()) for each in programs)
 
 
+def programs_running():
+    """Of each program its name, then its command line, then whether it computes on the graphics card. None if the system does not say it."""
+    try:
+        if WINDOWS:
+            said = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process "
+                                   "| ForEach-Object { \"$($_.ProcessId) $($_.Name) $($_.CommandLine -replace '\\s+', ' ')\" }"],
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=True, **QUIET).stdout
+        else:
+            said = subprocess.run(["ps", "-eo", "pid=,comm=,args="], capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    computes = set()
+    with contextlib.suppress(OSError, subprocess.SubprocessError):      # no such card
+        computes = set(subprocess.run(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"], capture_output=True, text=True, timeout=20, **QUIET).stdout.split())
+    found = [line.split(None, 1) for line in said.splitlines() if len(line.split(None, 1)) == 2]
+    return {int(process): line.strip() + " (on the graphics card)" * (process in computes) for process, line in found if process.isdigit()}
+
+
+def disturbance(patterns):
+    """What would spoil a measurement now although it has no turn, in a few words, or None."""
+    if not patterns:
+        return None
+    running = programs_running()
+    if running is None:
+        return "the system does not say which programs run"
+    for process, line in running.items():
+        if process != os.getpid() and any(each.search(line) for each in patterns):
+            return f"{line.split()[0]} (process {process}) runs without a turn"
+    return None
+
+
 def names_running():
     """The programs that run on Windows. Asked of it directly: tasklist takes a second of the processor, and those who wait ask again and again."""
     windows = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -734,7 +809,8 @@ def launch(run, slow=None, **options):
 # process, so that they stand in order. If the program is killed, nobody holds it, and the next one that looks clears it away. In it:
 #     checkout|is it the main one|time of asking|small, big or landing      and once it builds      |second since 1970 when that began
 # The panel reads them too: change both together. A ticket that ends after the time is of a program from before there were kinds: it builds
-# if it is one of the first two.
+# if it is one of the first two. After the time of asking there may be marks, each behind a semicolon, that older programs do not read: a turn
+# for another program says there how many minutes it may take, and whether it is a measurement. Both kinds say whether it goes first.
 
 
 def ticket_folder(settings):
@@ -745,7 +821,7 @@ class Ticket:
     """Others can read it while it is held, but not remove it."""
 
     def __init__(self, file):
-        self.file, self.stream = file, open_alone(file, ticket=True)
+        self.file, self.stream, self.second = file, open_alone(file, ticket=True), None
 
     def write(self, said):
         self.stream.write(said.encode())
@@ -754,6 +830,8 @@ class Ticket:
         self.stream.close()
         with contextlib.suppress(OSError):      # another one reads it just now, or has cleared it away
             self.file.unlink()
+        if self.second:
+            self.second.close()
 
 
 def open_alone(file, ticket):
@@ -809,7 +887,10 @@ def tickets(folder, clear=False):
         ticks, process = file.name.split("-")
         if not clear and not is_running(int(process)):
             continue
+        _, *marks = asked.split(";")
+        may_take = next((float(each[8:]) for each in marks if re.fullmatch(r"minutes=[\d.]+", each)), None)
         one = SimpleNamespace(name=file.name, root=root, main=is_main == "True", kind=more[0] if more else None, asked=(int(ticks) - EPOCH) / 10 ** 7,
+                              minutes=may_take, alone="alone" in marks, kept="kept" in marks, first="first" in marks,
                               began=int(more[1]) if len(more) > 1 else None)
         one.builds = bool(one.began) if more else not any(same(each.root, root) for each in found) and (one.main or sum(not each.main for each in found) < 2)
         found.append(one)
@@ -817,6 +898,29 @@ def tickets(folder, clear=False):
 
 
 EPOCH = 621355968000000000      # 1970 in the ticks of .NET, which count from the year 1 in tenths of a microsecond
+
+
+def is_first(ticket):
+    return getattr(ticket, "first", False)
+
+
+def in_line(queue):
+    """The tickets in the order of the line: whoever goes first stands before all others that wait, but behind those of its kind. Whoever runs keeps
+    the place that comes from the time of asking. A ticket of an older program that needs nothing may hold the line for a measurement, as they
+    did it then: nobody is put before such a one."""
+    found = [each for each in queue if each.builds or not is_first(each)]
+    for one in queue:
+        if one.builds or not is_first(one):
+            continue
+        behind = max((place for place, each in enumerate(found, 1) if not each.builds and each.name < one.name and
+                      (is_first(each) or each.kind == "0" and getattr(each, "minutes", None) is None and not is_alone(each))), default=0)
+        found.insert(next((place for place, each in enumerate(found) if place >= behind and not each.builds), len(found)), one)
+    return found
+
+
+def same_before(queue, one):
+    """Whether the same checkout stands in the line before this ticket."""
+    return any(same(other.root, one.root) for other in queue[:queue.index(one)])
 
 
 def same(one, other):
@@ -828,16 +932,16 @@ def whose_turn(queue, mine, rules):
     me = next((each for each in queue if each.name == mine), None)
     if not me:
         return "no"
-    before = [each for each in queue if each.name < mine]
+    before = queue[:queue.index(me)]
     if any(same(each.root, me.root) for each in before):        # the same checkout never twice at once
         return "no"
     if me.main or me.kind == "landing" or sum(not each.main for each in before) < rules.always:
         return "yes"
     if any(each.main and each.builds for each in queue) or sum(each.builds for each in queue) >= rules.at_most:
         return "no"
-    # Small ones first, then in order. Not one whose checkout is building.
-    could = [each for each in queue if not each.builds and each.kind in ("small", "big") and not any(other.name < each.name and same(other.root, each.root) for other in queue)]
-    return "if there is room" if could and min(could, key=lambda each: (each.kind != "small", each.name)) is me else "no"
+    # Whoever goes first, then small ones, then in order. Not one whose checkout is building.
+    could = [each for each in queue if not each.builds and each.kind in ("small", "big") and not same_before(queue, each)]
+    return "if there is room" if could and min(could, key=lambda each: (not is_first(each), each.kind != "small")) is me else "no"
 
 
 def since_start(folder):
@@ -848,23 +952,27 @@ def since_start(folder):
         return float("inf")
 
 
+class NotAlone(Exception):
+    """Something without a turn would spoil the measurement, and does not end."""
+
+
 class Gone(Exception):
     """Whoever asked for the build has ended."""
 
 
-def take_turn(checkout, kind, settings, tell, asker=None):
+def take_turn(checkout, kind, settings, tell, asker=None, first_of_all=False):
     """Waits until it is the turn of this checkout, and returns the ticket: closing it ends the turn."""
     folder, rules = ticket_folder(settings), settings.builds
     (folder / "start").mkdir(parents=True, exist_ok=True)
     mine = f"{time.time_ns() // 100 + EPOCH:019}-{os.getpid()}"
     held = Ticket(folder / mine)
     try:
-        held.write(f"{checkout}|{same(str(checkout), str(MAIN))}|{time.strftime('%H:%M')}|{kind}")
+        held.write(f"{checkout}|{same(str(checkout), str(MAIN))}|{time.strftime('%H:%M')}{';first' * first_of_all}|{kind}")
         told, good, first, calm = None, 0, None, 0
         while True:
             if asker and not is_running(asker):
                 raise Gone
-            queue = tickets(folder, clear=True)
+            queue = in_line(tickets(folder, clear=True))
             turn = whose_turn(queue, mine, rules)
             # For the panel, which cannot ask Windows for it itself. One of those who wait writes it every ten seconds.
             shown = folder / "start/reserved"
@@ -891,7 +999,7 @@ def take_turn(checkout, kind, settings, tell, asker=None):
                 return held
             now = ", ".join(("a landing" if each.kind == "landing" else re.split(r"[\\/]", each.root)[-1]) +
                             (f" since {time.strftime('%H:%M', time.localtime(each.began))}" if each.began else "") for each in queue if each.builds)
-            say_ = (f"Waiting for a turn to build, {sum(not each.builds and each.name < mine for each in queue)} waiting before this one. "
+            say_ = (f"Waiting for a turn to build, {sum(not each.builds for each in queue[:next((place for place, each in enumerate(queue) if each.name == mine), 0)])} waiting before this one. "
                     f"Building now: {now or 'nobody'}. {f'{short[0].upper()}{short[1:]}. ' if short else ''}To see them all: {CALL} status")
             if (plain := re.sub(r"[\d.]+ GB", "", say_)) != told:
                 tell(say_)
@@ -931,7 +1039,7 @@ def start_turn(held, mine, turn, folder, rules, short=None):
         used, left = last.seek(0, 2), rules.gap - since_start(folder)
         if turn != "yes" and used and left > 0:     # somebody else has just started: is there still room?
             return False
-        if whose_turn(tickets(folder, clear=True), mine, rules) not in (turn, "yes") or short and short():
+        if whose_turn(in_line(tickets(folder, clear=True)), mine, rules) not in (turn, "yes") or short and short():
             return False
         if used and 0 < left <= rules.gap:
             time.sleep(left)
@@ -952,7 +1060,8 @@ def build(small, asker, words):
     if kind == "landing" or not same(str(top), str(MAIN)):
         leave_room(settings.limit.processor)
     try:
-        held = take_turn(top, kind, settings, lambda line: print(line, flush=True), asker or os.getppid())
+        held = take_turn(top, kind, settings, lambda line: print(line, flush=True), asker or os.getppid(),
+                         kind != "landing" and checkout_goes_first(settings, top))
     except Gone:
         return 1
     with contextlib.closing(held):
@@ -973,7 +1082,13 @@ def build(small, asker, words):
 # the builds in a folder of its own; in place of small or big they say how many GB of the card's memory the program needs. The order is strict,
 # but for one case. With big_gb the last place is only for small ones, and a big one often finds no room on the card: while the first one that waits
 # is big and cannot start for one of these reasons, small ones may pass it, in their own order. After pass_big minutes nobody does any more, or it
-# would never find room. A small one is never passed by anybody: a program may hold the line with one that only waits.
+# would never find room. A small one is never passed by anybody.
+#
+# A measurement (--alone) begins when nothing else runs, and nobody begins beside it. While it waits for those who run, one behind it may start only
+# if its minutes end before those of the one that runs longest: so the latest moment at which the measurement begins never moves, however many
+# pass. The same holds for work that goes first ([first] in the settings) and finds no room: whoever would end in time may use the free places.
+# A measurement has two tickets, side by side. The second one never starts: programs from before there were measurements do not know them, but they
+# pass no small one that waits. Such a program does not say how long it may take either, so while only such ones run nobody passes.
 
 
 def turn_folder(settings, name):
@@ -986,7 +1101,7 @@ def is_big(ticket, rule):
 
 def first_to_wait(queue):
     """Whoever is next. Not one whose checkout has a turn, or stands before it already."""
-    return next((each for each in queue if not each.builds and not any(other.name < each.name and same(other.root, each.root) for other in queue)), None)
+    return next((each for each in queue if not each.builds and not same_before(queue, each)), None)
 
 
 def first_since(folder, big):
@@ -1003,9 +1118,32 @@ def first_since(folder, big):
     return time.time()
 
 
+def is_alone(ticket):
+    """Whether it is a measurement, or the second ticket of one."""
+    return getattr(ticket, "alone", False)
+
+
+def all_end_by(queue):
+    """When the last one of those who run has ended for certain, or None if none of them says it."""
+    return max((each.began + each.minutes * MINUTE for each in queue if each.builds and getattr(each, "minutes", None) is not None), default=None)
+
+
+def who_may_pass(queue):
+    """For whoever reads why somebody waits whom only short ones may pass."""
+    end = all_end_by(queue)
+    return f"; who has ended by {time.strftime('%H:%M', time.localtime(end))} may start before it" if end and end > time.time() else ""
+
+
+def ends_before_them(queue, one, rule):
+    """Whether this one, if it starts now, has ended for certain before the last one of those who run."""
+    end = all_end_by(queue)
+    return end is not None and time.time() + (rule.minutes if getattr(one, "minutes", None) is None else one.minutes) * MINUTE <= end
+
+
 def may_be_passed(folder, queue, big, rule, limit, alone):
-    """Whether a small one may start before this big one, which is the first to wait: only if that takes no place that it could have itself."""
-    if time.time() - first_since(folder, big) >= rule.pass_big * MINUTE:
+    """Whether another one may start before this one, which is the first to wait and is big or goes first: only if that takes no place that it could
+    have itself."""
+    if not is_first(big) and time.time() - first_since(folder, big) >= rule.pass_big * MINUTE:
         return False
     return bool(must_wait(queue, big.name, rule, alone) or full_card(queue, rule, limit, float(big.kind), card()))
 
@@ -1022,13 +1160,23 @@ def must_wait(queue, mine, rule, alone, passes=lambda big: False):
     me = next((each for each in queue if each.name == mine), None)
     if not me:
         return "its ticket is gone"
-    before = [each for each in queue if each.name < mine]
+    before = queue[:queue.index(me)]
     if any(same(each.root, me.root) for each in before):
         return "this checkout has a turn already"
-    if ahead := [each for each in before if not each.builds and not any(other.name < each.name and same(other.root, each.root) for other in before)]:
+    if measures := next((name_of_build(each) for each in queue if each.builds and is_alone(each)), None):
+        return f"{measures} measures alone"
+    ahead = [each for each in before if not each.builds and not same_before(before, each)]
+    if ahead and not is_alone(me) and not is_first(me) and (is_alone(ahead[0]) or is_first(ahead[0]) and passes(ahead[0])):
+        if not ends_before_them(queue, me, rule):
+            return f"{name_of_build(ahead[0])} {'measures alone' if is_alone(ahead[0]) else 'goes'} next, and this one could end later than those who run now"
+        # Whoever may not pass starts later than that one in any case, so it loses nothing.
+        ahead = [each for each in ahead if not is_alone(each) and not is_first(each) and ends_before_them(queue, each, rule)]
+    if ahead:
         if is_big(me, rule) or not all(is_big(each, rule) for each in ahead) or not passes(ahead[0]):
-            return f"{len(ahead)} waiting before this one"
+            return f"{sum(not getattr(each, 'kept', False) for each in ahead)} waiting before this one"
     running = [name_of_build(each) for each in queue if each.builds]
+    if is_alone(me) and running:
+        return f"it measures alone, and {' and '.join(running)} {'is' if len(running) == 1 else 'are'} running{who_may_pass(queue)}"
     if len(running) >= (1 if alone else rule.at_most):
         return f"{' and '.join(running)} {'is' if len(running) == 1 else 'are'} running"
     if is_big(me, rule):
@@ -1071,16 +1219,20 @@ def lacks(queue, rule, limit, needs, since):
     return f"the processor is busy: {load:.0f} %" if (load := processor()) > rule.load else None
 
 
-def wait_for_turn(name, settings, who, needs, gone, tell):
-    """Returns the ticket: closing it ends the turn. Whoever is the next one, and finds no room for as long as the rule has patience, goes on as soon
+def wait_for_turn(name, settings, who, needs, gone, tell, minutes=None, measures=False, first_of_all=False):
+    """Returns the ticket: closing it ends the turn. minutes is how long it may take at most, and measures whether it has to be alone. Whoever is the next one, and finds no room for as long as the rule has patience, goes on as soon
     as no other one runs: what fills the computer then does not know these turns, and may stay for hours. New rules on main count at once also for those
     who wait already, as everybody waits for the first one."""
     folder, rule = turn_folder(settings, name), settings.turns[name]
     (folder / "start").mkdir(parents=True, exist_ok=True)
-    mine = f"{time.time_ns() // 100 + EPOCH:019}-{os.getpid()}"
+    now = time.time_ns() // 100 + EPOCH
+    mine = f"{now:019}-{os.getpid()}"
     held = Ticket(folder / mine)
     try:
-        held.write(f"{who}|False|{time.strftime('%H:%M')}|{needs:g}")
+        held.write(f"{who}|False|{time.strftime('%H:%M')};minutes={rule.minutes if minutes is None else minutes:.10g}{';alone' * measures}{';first' * first_of_all}|{needs:g}")
+        if measures:
+            held.second = Ticket(folder / f"{now + 1:019}-{os.getpid()}")
+            held.second.write(f"kept free by {re.split(r'[\\/]', who)[-1]}|False|{time.strftime('%H:%M')};alone;kept{';first' * first_of_all}|0")
         first, good, told, at, alone, looked, shown = None, 0, None, 0, False, 0, None
 
         def passes(big):
@@ -1093,9 +1245,9 @@ def wait_for_turn(name, settings, who, needs, gone, tell):
                 alone, looked, main = is_wanted_elsewhere(settings.slow_while), time.time(), settings_of_main()
                 if name in main.turns:
                     settings, rule = main, main.turns[name]
-            queue = tickets(folder, clear=True)
+            queue = in_line(tickets(folder, clear=True))
             next_one = first_to_wait(queue)
-            big = next_one if next_one and is_big(next_one, rule) else None
+            big = next_one if next_one and is_big(next_one, rule) and not is_first(next_one) else None
             if big:
                 first_since(folder, big)
             why, late = must_wait(queue, mine, rule, alone, passes), False
@@ -1104,13 +1256,15 @@ def wait_for_turn(name, settings, who, needs, gone, tell):
                 good = 0
             else:
                 first = first or time.time()
-                why = lack_of_memory(settings) or lacks(queue, rule, settings.limit, needs, since_start(folder))
+                why = lack_of_memory(settings) or lacks(queue, rule, settings.limit, needs, since_start(folder)) or measures and disturbance(rule.disturbs) or None
+                if why and measures and time.time() - first >= rule.give_up * MINUTE:       # everybody else waits for it
+                    raise NotAlone(why)
                 good = 0 if why else good + 1       # twice in a row, as the load jumps
                 late = why and time.time() - first >= rule.patience * MINUTE and not any(each.builds for each in queue)
                 if good >= 2 or late:
                     with one_start(folder) as last:
                         # Looked at again, as another one may have begun since: what it needs does not show yet.
-                        queue = tickets(folder, clear=True)
+                        queue = in_line(tickets(folder, clear=True))
                         if not must_wait(queue, mine, rule, alone, passes) and not just_started(queue, rule, since_start(folder)):
                             begins(held, last)
                             if late:
@@ -1120,13 +1274,13 @@ def wait_for_turn(name, settings, who, needs, gone, tell):
                 if why and big:
                     why += f"; {until_when(folder, big, rule)}"
                 # For the panel. That others are running shows by itself.
-                if (says := why if big or not others else None) != shown:
+                if (says := why if big or measures or not others else None) != shown:
                     with contextlib.suppress(OSError):      # it only shows something, so it must not cost anybody the turn
                         write_json(folder / "start/why", {"ticket": mine, "why": says})
                         shown = says
             kind = re.sub(r"\d+", "", why or "")
             if why and (kind != told or time.time() - at > MINUTE):
-                longest = f" At the latest after {rule.patience:g} minutes, if no other one runs." if first else ""
+                longest = f" It gives up after {rule.give_up:g} minutes." if first and measures else f" At the latest after {rule.patience:g} minutes, if no other one runs." if first else ""
                 tell(f"Waiting for the turn {name}: {why}.{longest}")
                 told, at = kind, time.time()
             time.sleep(1)
@@ -1153,17 +1307,20 @@ class Listener:
         return not is_running(self.process) if self.process else self.ended
 
 
-def turn(name, words, hold, asker, who, needs, minutes):
-    """Runs a command when it is its turn and returns its exit code. With hold: says TURN, and keeps the turn for whoever has asked."""
+def turn(name, words, hold, asker, who, needs, minutes, measures=False):
+    """Runs a command when it is its turn and returns its exit code. With hold: says TURN, and keeps the turn for whoever has asked. With measures
+    nothing else that takes turns runs meanwhile."""
     settings = settings_here()
     if name not in settings.turns:
         sys.exit(f"{FILE} has no turn of this name." + (f" There are: {', '.join(settings.turns)}." if settings.turns else " It would be a table [turns.name]."))
     if bool(words) == hold:
         sys.exit("Either a command after --, or --hold.")
     rule, listener = settings.turns[name], Listener() if hold else None
-    who, needs, minutes = re.sub(r"[|\s]+", " ", who or str(checkout_here())), rule.card_gb if needs is None else needs, rule.minutes if minutes is None else minutes
+    who, needs, minutes = re.sub(r"[|\s]+", " ", who or str(checkout_here())), 0 if measures else rule.card_gb if needs is None else needs, rule.minutes if minutes is None else minutes
     leave_room(settings.limit.processor)
     has = [each for each in os.environ.get("OUROBOROS_TURNS", "").split(",") if each]
+    if measures and name in has and "alone" not in has:     # it would wait for the turn that it is in
+        sys.exit(f"This is inside a usual turn, so it cannot be alone. Ask for the whole of it: {CALL} turn {name} --alone")
 
     def gone():
         # Whoever has named a process may go.
@@ -1174,8 +1331,12 @@ def turn(name, words, hold, asker, who, needs, minutes):
             print(line, flush=True)
 
     try:        # within a turn of that name nobody asks for another one
-        held = contextlib.nullcontext() if name in has else contextlib.closing(wait_for_turn(name, settings, who, needs, gone, tell))
+        held = contextlib.nullcontext() if name in has else contextlib.closing(wait_for_turn(name, settings, who, needs, gone, tell, minutes, measures,
+                                                                                                          checkout_goes_first(settings, checkout_here())))
     except Gone:
+        return 1
+    except NotAlone as why:
+        tell(f"NOT MEASURED: {why}, and that did not end within {rule.give_up:g} minutes. Try again later.")
         return 1
     with held:
         end = time.time() + minutes * MINUTE
@@ -1186,7 +1347,7 @@ def turn(name, words, hold, asker, who, needs, minutes):
             if not gone():
                 tell(f"The turn is over after {minutes:g} minutes.")
             return 0
-        process = launch(words, False, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, env={**os.environ, "OUROBOROS_TURNS": ",".join([*has, name])})
+        process = launch(words, False, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, env={**os.environ, "OUROBOROS_TURNS": ",".join([*has, name, *["alone"] * measures])})
         leash = Leash(process)
         try:
             return process.wait(max(1, end - time.time()))
@@ -1202,20 +1363,24 @@ def turn(name, words, hold, asker, who, needs, minutes):
 
 def as_they_go(queue):
     """Who has the turn, then who waits in the order they get it: whoever has asked several times keeps nobody else waiting with the later ones."""
-    return sorted(queue, key=lambda each: (not each.builds, any(other.name < each.name and same(other.root, each.root) for other in queue)))
+    return sorted(queue, key=lambda each: (not each.builds, same_before(queue, each)))
 
 
 def turns():
     """For status: of each kind the name, who runs now or waits, and why the first one waits."""
     settings, found = settings_of_main(), []
     for name, rule in settings.turns.items():
-        queue = tickets(folder := turn_folder(settings, name))
+        queue = in_line(tickets(folder := turn_folder(settings, name)))
         first = next((each for each in queue if not each.builds and not must_wait(queue, each.name, rule, False)), None)
         why = first and (lack_of_memory(settings) or lacks(queue, rule, settings.limit, float(first.kind or 0), since_start(folder)) or "it is the next one")
         # That others are running shows by itself. That a place is free, but not for a big one, does not.
-        if (first := first_to_wait(queue)) and is_big(first, rule):
+        if (first := first_to_wait(queue)) and is_alone(first):
+            why = why or must_wait(queue, first.name, rule, False)
+        elif first and is_first(first):
+            why = f"{why or must_wait(queue, first.name, rule, False)}{who_may_pass(queue)}"
+        elif first and is_big(first, rule):
             why = f"{why or must_wait(queue, first.name, rule, False)}; {until_when(folder, first, rule)}"
-        found += [(name, as_they_go(queue), why)] if queue else []
+        found += [(name, as_they_go([each for each in queue if not each.kept]), why)] if queue else []
     return found
 
 
@@ -1843,7 +2008,7 @@ def is_stopped(status):
 
 def builds():
     """Who builds and who waits to, without the build of a landing, which is shown as a step of it."""
-    return [each for each in tickets(ticket_folder(settings_of_main())) if each.kind != "landing"]
+    return [each for each in in_line(tickets(ticket_folder(settings_of_main()))) if each.kind != "landing"]
 
 
 def picture_of_builds(building, lack, no_room=None):
@@ -1862,7 +2027,7 @@ def picture_of_builds(building, lack, no_room=None):
     if no_room and any(not each.builds and not each.main for each in building):
         lines += textwrap.wrap(f"No other one begins now: {no_room}.", WIDE, initial_indent=" " * 9, subsequent_indent=" " * 9)
     for number, one in enumerate((each for each in building if not each.builds), 1):
-        small = ", small: may go first" if one.kind == "small" else ""
+        small = f", goes first: {settings_of_main().first.why}" if is_first(one) else ", small: may go first" if one.kind == "small" else ""
         lines.append(" " * 9 + f"{number:<5}" + fit(name_of_build(one), 25) + f"waiting for {clock(time.time() - one.asked)}{small}")
     return lines
 
@@ -1879,6 +2044,7 @@ def picture_of_turns(kinds):
         for place, one in enumerate(sorted(queue, key=lambda each: not each.builds)):
             waiting_ += not one.builds
             state = f"running for {clock(time.time() - one.began)}" if one.builds else f"waits for {clock(time.time() - one.asked)}"
+            state += f", goes first: {settings_of_main().first.why}" if is_first(one) and not one.builds else ""
             head = yellow("now  ") if one.builds else f"{waiting_:<5}"
             lines.append(fit(name.upper() if place == 0 else "", 9) + head + fit(name_of_build(one), 25) + state)
             if waiting_ == 1 and not one.builds and why:
@@ -1924,6 +2090,8 @@ def picture(status, building=(), lack=None, kinds=(), no_room=None):
         lines.append("")
         for number, entry in enumerate(status["waiting"], 1):
             lines.append(("WAITING" if number == 1 else "").ljust(9) + f"{number:<3}" + fit(short(entry["branch"]), 22) + fit(entry["title"], WIDE - 34).rstrip())
+            if entry.get("first"):
+                lines += textwrap.wrap(f"goes first: {entry['first']}", WIDE, initial_indent=" " * 12, subsequent_indent=" " * 12)
             if entry["held"]:
                 again = f"at {time.strftime('%H:%M', time.localtime(entry['again']))}" if entry["again"] > time.time() else "next"
                 lines += textwrap.wrap(fit(f"tried again {again}: {entry['held']}", 400).rstrip(), WIDE, initial_indent=" " * 12, subsequent_indent=" " * 12)
@@ -2094,7 +2262,8 @@ def main():
     parser.add_argument("--hold", action="store_true", help="for turn: in place of a command. It says TURN, and the turn lasts until its input ends, or the process whose id is written to it")
     parser.add_argument("--as", dest="who", help="for turn: who it is for, if not this checkout. Each has one turn at a time")
     parser.add_argument("--card-gb", type=float, help="for turn: how much memory of the graphics card it needs")
-    parser.add_argument("--minutes", type=float, help="for turn: the longest it may take")
+    parser.add_argument("--minutes", type=float, help="for turn: the longest it may take. Whoever names few may go before others while a measurement waits")
+    parser.add_argument("--alone", action="store_true", help="for turn: a measurement. It waits until nothing else has a turn of this name, and nobody gets one until it is done")
     parser.add_argument("--version", action="version", version=VERSION)
     said = sys.argv[1:]
     cut = said.index("--") if "--" in said else len(said)
@@ -2115,7 +2284,7 @@ def main():
         if chosen.command == "limit":
             return leave_room(settings_here().limit.processor, chosen.asker or sys.exit("limit needs --for and a process id."))
         if chosen.command == "turn":
-            return turn(chosen.branch or "", words, chosen.hold, chosen.asker, chosen.who, chosen.card_gb, chosen.minutes)
+            return turn(chosen.branch or "", words, chosen.hold, chosen.asker, chosen.who, chosen.card_gb, chosen.minutes, chosen.alone)
         return {"follow": follow, "not-uploaded": not_uploaded, "start": start, "run": run, "init": init}[chosen.command]()
     except Wrong as problem:
         sys.exit(str(problem))

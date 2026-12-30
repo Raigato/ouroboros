@@ -109,6 +109,7 @@ With several projects you choose one at the top of the panel. A project is in th
 ```
 python tests/check_settings.py
 python tests/check_builds.py
+python tests/check_measuring.py
 python tests/check_queue.py
 python tests/check_private.py
 orca plugin test .
