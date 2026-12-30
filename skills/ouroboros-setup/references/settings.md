@@ -17,6 +17,17 @@ A **command** is either a text, which goes to the shell of the system, or a list
 | `at_once` | 4 | how many waiting branches are checked together. If that is not good, they are tried in halves |
 | `[environment]` | none | variables for the commands of a landing. `{pid}` becomes the process id of the queue |
 
+A command alone becomes a table as soon as you want to say more about it. Plain settings have to stand above the first table of the file:
+
+```toml
+main = "main"
+no_build = ["README.md"]
+
+[[test]]            # before: test = "make test"
+run = "make test"
+minutes = 30
+```
+
 ## `[build]`
 
 | Setting | Usual | What it says |
@@ -31,7 +42,7 @@ The landings build in a worktree of their own that stays, so a build only has to
 
 ## `[[generated]]`
 
-Files that a program writes and that are committed all the same. Branches never collide in them, and a landing writes them again and puts them into the last commit of the branch.
+Files that a program writes and that are committed all the same. Branches never collide in them, and a landing writes them again and puts them into the last commit of the branch. If several branches are checked together, that is the last commit of the last one.
 
 | Setting | Usual | What it says |
 |---|---|---|
@@ -78,7 +89,7 @@ The turns of `python ouroboros.py build`. The first ones always build. More do i
 | `big`, `small` | `{ free_gb = 16, load = 80, seconds = 20 }`, `{ free_gb = 8, load = 90, seconds = 5 }` | what room is: free memory, the load of the processor in percent, and seconds since the last start |
 | `folder` | `ouroboros/builds` | where the tickets lie, below `%LOCALAPPDATA%` or `~/.cache`. Projects with the same folder share their turns |
 
-If your build script asks for the turn itself, call it through `python ouroboros.py build -- your-script`. The variable `OUROBOROS_TURN` is the path of the worktree whose turn it is; within that, `build` runs at once.
+If your build script asks for the turn itself, call it through `python ouroboros.py build --for <its process id> -- your-script`: if the script is killed while it waits, nothing is built for it. The variable `OUROBOROS_TURN` is the path of the worktree whose turn it is; within that, `build` runs at once.
 
 ## An example
 

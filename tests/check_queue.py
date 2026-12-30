@@ -21,6 +21,8 @@ def two_at_once(p):
     assert [each.wait(120) for each in both] == [0, 0], p.log()
     assert len(p.text(NUMBERS).splitlines()) == 3 and p.text(LISTED).count("old") == 3
     assert "follow" in p.queue("wait", "a")[1]
+    status = json.loads(p.queue("status", "--json")[1])
+    assert "a" not in [each["branch"] for each in (status["now"] or {"branches": []})["branches"]], "it has landed, and is shown as if it still did"
     code, said = p.queue("follow", at=a)
     assert code == 0 and p.git("rev-parse", "HEAD", at=a) == p.git("rev-parse", "main"), said
     # b goes on without following: what has landed must not come back as a conflict.
@@ -83,6 +85,7 @@ def crash_while_building(p):
     now = json.loads((p.home / "now.json").read_text("utf-8"))
     (p.home / "now.json").write_text(json.dumps(now | {"alive": now["alive"] - 100}), "utf-8")
     code, said = p.queue("status")
+    assert "WAS AT   slow" in said and "NOW" not in said, said
     assert "IS STOPPED" in said.splitlines()[0] and "start" in said.splitlines()[0], said
     assert p.git("rev-parse", "main") == before
     code, said = p.queue("wait", "slow")
@@ -152,6 +155,7 @@ def files_in_the_main_checkout(p):
         p.queue("hand-in", name)
     assert p.queue("wait", "free")[0] == 0, p.log()
     held = {each["branch"]: each["held"] for each in p.status()["waiting"]}
+    assert "tried again at" in p.queue("status")[1]
     assert "docs/page.md" in held["inway"] and "data/theirs.txt" in held["untracked"], held
     assert (p.main / "docs/page.md").read_text("utf-8") == "somebody writes\n" and (p.main / "data/theirs.txt").read_text("utf-8") == "of somebody\n"
     p.git("checkout", "--", "docs/page.md")
@@ -230,6 +234,7 @@ def settings_come_with_the_branch(p):
     p.worker("other", {"ouroboros.toml": SETTINGS.replace("tools/build.py", "tools/make.py"), "tools/make.py": "print('made another way')\n", "source/a.c": "aa\n"})
     code, said = p.queue("hand-in", "typo", "--wait")
     assert code == 1 and "nobuild is no setting" in said and result_of(p, "typo")["reason"] == "the settings are wrong", said
+    assert "nobuild is no setting" in Path(result_of(p, "typo")["log"]).read_text("utf-8")
     assert p.queue("hand-in", "other", "--wait")[0] == 0, p.log()
     assert "made another way" in Path(result_of(p, "other")["log"]).read_text("utf-8") and p.builds() == 0
 
@@ -259,6 +264,10 @@ def a_few_lines_are_enough(p):
     python = f'"{sys.executable}"' if " " in sys.executable else sys.executable
     p.write(folder, {"ouroboros.toml": f"main = 'trunk'\nbuild = '{python} build.py'\ntest = '{python} test.py'\n", ".gitignore": "/out\n",
                      "build.py": "open('out', 'w').write('1')\n", "test.py": "assert open('out').read() == '1'\nassert open('data').read() != 'bad'\n", "data": "good"})
+    assert p.queue("settings", at=folder)[1].strip().splitlines()[-1].startswith("ouroboros.toml is right")
+    p.write(p.folder, {"new.toml": "minutes = 5\n"})
+    code, said = p.queue("settings", str(p.folder / "new.toml"))
+    assert code and "belongs into a table" in said, said
     p.commit(folder, "Use the queue")
     code, said = p.queue("hand-in", "first", "--wait")
     assert code == 0 and "on trunk as" in said, said + p.log()

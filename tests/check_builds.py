@@ -120,7 +120,8 @@ def ends_with_its_program(p):
         build.terminate()
     hold = [begin(p, name, seconds=8) for name in ("b", "c")]
     # A program that asks for a build, and ends without waiting for it.
-    program = [sys.executable, str(p.main / p.program), "build", "--", "python", "-c", f"open({str(p.folder / 'built')!r}, 'w')"]
+    # As from a script that starts python through a launcher, so it says itself who asks.
+    program = [sys.executable, "-c", f"import os, subprocess, sys; subprocess.Popen([sys.executable, {str(p.main / p.program)!r}, 'build', '--for', str(os.getppid()), '--', *sys.argv[1:]]).wait()", "python", "-c", f"open({str(p.folder / 'built')!r}, 'w')"]
     folder = p.folder / "d"
     p.git("worktree", "add", "-q", "--detach", str(folder), "main")
     asker = subprocess.Popen([sys.executable, "-c", f"import subprocess, time; subprocess.Popen({program!r}, cwd={str(folder)!r}); time.sleep(60)"], env=p.environment,

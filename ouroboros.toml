@@ -16,7 +16,7 @@ beside = true
 
 [[test]]
 name = "panel"
-run = ["node", "--test", "tests/panel/*.test.mjs"]
+run = "orca plugin test ."
 beside = true
 
 [[test]]

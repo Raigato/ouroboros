@@ -73,7 +73,7 @@ Nothing has to run all the time. The first `hand-in` starts the queue in the bac
 
 ## The settings
 
-They stand in `ouroboros.toml` at the top of the project. Every setting, with an example for a larger project: [docs/settings.md](docs/settings.md). `python ouroboros.py settings` says whether the file is right.
+They stand in `ouroboros.toml` at the top of the project. Every setting, with an example for a larger project: [docs/settings.md](docs/settings.md). `python ouroboros.py settings` says whether the file is right, and `settings <file>` looks at another one before you put it in its place.
 
 A branch is checked with its own settings, so a branch may change them. Handing in a branch runs its build and its tests on your computer: hand in only what you would build yourself.
 

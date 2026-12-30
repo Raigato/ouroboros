@@ -10,12 +10,13 @@
     python ouroboros.py start                       go on after the queue was stopped. hand-in and wait do it too
     python ouroboros.py build [--small] [-- ...]    build this checkout when it is its turn, or run the command after --
     python ouroboros.py init                        write the settings file ouroboros.toml, to be filled in
-    python ouroboros.py settings                    whether ouroboros.toml is right, and what it says
+    python ouroboros.py settings [file]             whether ouroboros.toml is right, and what it says. Or another file, before it is in its place
 
 One program at a time works through the queue, in worktrees of its own. hand-in starts it, and it ends when nothing waits. It rebases
 a copy of the branch onto the newest main, renews the generated files, builds, runs every check, and moves main forward to exactly
 what it has checked. If something is wrong, only that branch is out. It uploads nothing. If it is killed, it goes on where main is.
-What is special in a project stands in its file ouroboros.toml: docs/settings.md. The fields of status.json: docs/files.md.
+What is special in a project stands in its file ouroboros.toml. The project Ouroboros explains all settings in docs/settings.md, and the
+files of the queue in docs/files.md.
 
 This one file is the whole program. It needs Python 3.12 and git 2.40, and nothing else."""
 import sys
@@ -141,7 +142,8 @@ def a_table(value, where, **known):
         raise Wrong(f"{where} has to be a table.")
     front = f"{where}." if where else ""
     if strange := [name for name in value if name not in known]:
-        raise Wrong(f"{front}{strange[0]} is no setting. There are: {', '.join(known)}.")
+        elsewhere = "" if where or strange[0] not in ("run", "minutes", "show", "later", "inputs", "files", "name", "log") else " It belongs into a table, such as [build] or [[test]]."
+        raise Wrong(f"{front}{strange[0]} is no setting.{elsewhere} There are: {', '.join(known)}.")
     if missing := [name for name, (_, usual) in known.items() if usual is ... and name not in value]:
         raise Wrong(f"{front}{missing[0]} is missing.")
     return SimpleNamespace(**{name: kind(value[name], front + name) if name in value else usual for name, (kind, usual) in known.items()})
@@ -403,7 +405,7 @@ def finish(entry, state, text, step=None, reason=None, **more):
         file.write(json.dumps(result) + "\n")
     if still_waits(entry):
         patiently(lambda: waiting_file(entry["branch"]).unlink(missing_ok=True))
-    say(f"{entry['branch']}: {state}. {reason or text.splitlines()[0]}")
+    say(f"{entry['branch']}: {state}" + (f" as {more['tip'][:10]}" if more.get("tip") else f". {reason or text.splitlines()[0]}"))
     write_status()
 
 
@@ -483,7 +485,10 @@ def write_status():
         if NOW.get("alive"):
             write_json(HOME / "now.json", NOW)
     now, ended = read_json(HOME / "now.json") or {}, history()
-    busy = {each["branch"] for each in now.get("branches", ())}
+    queue = waiting()
+    # One that has just ended is no more at work, even if the queue still tidies up behind it.
+    at_it = [each for each in now.get("branches", ()) if any(entry["branch"] == each["branch"] and entry["commit"] == each["commit"] for entry in queue)]
+    busy = {each["branch"] for each in at_it}
     main = git("rev-parse", "--short", REF, at=COMMON)
     left = try_git("log", "--format=%h %s", f"refs/remotes/origin/{BRANCH}..{REF}", at=COMMON)
     took = [old["seconds"] for old in ended if old["state"] == "landed" and old.get("tip") and old["seconds"]][:10]
@@ -493,9 +498,9 @@ def write_status():
     write_json(HOME / "status.json", {
         "written": time.time(),
         "alive": now.get("alive"),
-        "now": {"branches": now["branches"], "began": now["began"], "steps": now["steps"], "tests": now.get("tests")} if busy and now.get("steps") else None,
+        "now": {"branches": at_it, "began": now["began"], "steps": now["steps"], "tests": now.get("tests")} if busy and now.get("steps") else None,
         "waiting": [{**{key: entry[key] for key in ("branch", "title", "worker", "commit")}, "since": entry["at"], "held": entry.get("held"), "again": entry.get("again")}
-                    for entry in waiting() if entry["branch"] not in busy],
+                    for entry in queue if entry["branch"] not in busy],
         "results": [{key: old.get(key) for key in ("branch", "title", "worker", "state", "commit", "tip", "step", "reason", "log", "ended", "seconds")} for old in ended[:20]],
         "usual_seconds": round(statistics.median(took)) if took else None,
         "main": main,
@@ -816,7 +821,7 @@ def start_turn(held, mine, turn, folder, rules):
         last.close()
 
 
-def build(small, words):
+def build(small, asker, words):
     """The build of this checkout, or another command in its place, when it is its turn. Returns its exit code."""
     top, settings = checkout_here(), settings_here()
     run = words or settings.build and settings.build.run
@@ -827,7 +832,7 @@ def build(small, words):
         return launch(run, **options).wait()
     kind = "landing" if same(str(top)[:len(str(PLACE)) + 1], f"{PLACE}{os.sep}") else "small" if small else "big"
     try:
-        held = take_turn(top, kind, settings, lambda line: print(line, flush=True), os.getppid())
+        held = take_turn(top, kind, settings, lambda line: print(line, flush=True), asker or os.getppid())
     except Gone:
         return 1
     with contextlib.closing(held):
@@ -1291,6 +1296,8 @@ def land(entries):
         else:       # a file in the way of one must not hold up the others
             one_by_one(plain[:1], plain[1:])
     except Out as problem:
+        if not log.exists() or not log.stat().st_size:      # nothing had run yet
+            log.write_text(f"{problem}\n", "utf-8")
         if len(ready) == 1:
             unsure = "" if known_good(git("rev-parse", f"{base}^{{tree}}", at=COMMON)) else \
                 f"\nThe {BRANCH} below it was never checked by the queue, so the fault may be there."
@@ -1489,7 +1496,7 @@ def picture(status, building=(), lack=None):
     if now:
         lines.append("")
         for number, entry in enumerate(now["branches"]):
-            lines.append(yellow("NOW      " if number == 0 else " " * 9) + fit(short(entry["branch"]), 25) + fit(entry["title"], WIDE - 34).rstrip())
+            lines.append(yellow(("WAS AT   " if stopped else "NOW      ") if number == 0 else " " * 9) + fit(short(entry["branch"]), 25) + fit(entry["title"], WIDE - 34).rstrip())
         reached, parts = [each["name"] for each in now["steps"]], []
         for name in STEPS:
             if name == reached[-1]:
@@ -1505,8 +1512,8 @@ def picture(status, building=(), lack=None):
         for number, entry in enumerate(status["waiting"], 1):
             lines.append(("WAITING" if number == 1 else "").ljust(9) + f"{number:<3}" + fit(short(entry["branch"]), 22) + fit(entry["title"], WIDE - 34).rstrip())
             if entry["held"]:
-                again = time.strftime("%H:%M", time.localtime(entry["again"]))
-                lines += textwrap.wrap(fit(f"tried again at {again}: {entry['held']}", 400).rstrip(), WIDE, initial_indent=" " * 12, subsequent_indent=" " * 12)
+                again = f"at {time.strftime('%H:%M', time.localtime(entry['again']))}" if entry["again"] > time.time() else "next"
+                lines += textwrap.wrap(fit(f"tried again {again}: {entry['held']}", 400).rstrip(), WIDE, initial_indent=" " * 12, subsequent_indent=" " * 12)
     lines += picture_of_builds(building, lack)
     for number, old in enumerate(status["results"][:8]):
         if number == 0:
@@ -1648,8 +1655,8 @@ def init():
     return 0
 
 
-def show_settings():
-    found = settings_here()
+def show_settings(file):
+    found = understand(Path(file).read_text("utf-8-sig"), file) if file else settings_here()
 
     def plain(value):
         if isinstance(value, SimpleNamespace):
@@ -1657,7 +1664,8 @@ def show_settings():
         if isinstance(value, dict):
             return {name: plain(each) for name, each in value.items()}
         return [plain(each) for each in value] if isinstance(value, list) else getattr(value, "pattern", value)
-    print(json.dumps({**plain(found), "main": BRANCH}, indent=1))
+    print(json.dumps({**plain(found), "main": found.main or BRANCH}, indent=1))
+    print(f"{file or FILE} is right. Above is what it says, with the usual value for all that is not in it.")
     return 0
 
 
@@ -1669,6 +1677,7 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--title", help="for hand-in: one plain sentence about what it brings")
     parser.add_argument("--small", action="store_true", help="for build: only a few files, so it may go before big ones")
+    parser.add_argument("--for", dest="asker", type=int, metavar="PID", help="for build: the program that asks. Nobody waits for a turn any more once it has ended")
     parser.add_argument("--version", action="version", version=VERSION)
     said = sys.argv[1:]
     cut = said.index("--") if "--" in said else len(said)
@@ -1682,9 +1691,11 @@ def main():
             return {"wait": wait, "take-out": take_out}[chosen.command](this_branch(chosen.branch))
         if chosen.command == "status":
             return show(chosen.json)
+        if chosen.command == "settings":
+            return show_settings(chosen.branch)
         if chosen.command == "build":
-            return build(chosen.small, words)
-        return {"follow": follow, "not-uploaded": not_uploaded, "start": start, "run": run, "init": init, "settings": show_settings}[chosen.command]()
+            return build(chosen.small, chosen.asker, words)
+        return {"follow": follow, "not-uploaded": not_uploaded, "start": start, "run": run, "init": init}[chosen.command]()
     except Wrong as problem:
         sys.exit(str(problem))
 
