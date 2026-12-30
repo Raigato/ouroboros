@@ -54,6 +54,9 @@ def main():
             both.write_text(f"<body style='margin:0;display:flex;gap:8px;background:#888'>{frames}", "utf-8")
             shoot(browser, both.as_uri(), pictures / f"{state}.png", 2 * sum(WIDTHS) + 24, height, profile)
         if not sys.argv[1:]:
+            both.write_text("<body style='margin:0;display:flex;gap:12px;background:#888'>" + "".join(
+                f"<iframe src='page.html?state=both&theme={theme}' style='border:0;width:340px;height:860px'></iframe>" for theme in ("light", "dark")), "utf-8")
+            shoot(browser, both.as_uri(), ROOT / "docs/panel.png", 692, 860, profile)
             both.write_text(ICON, "utf-8")
             shoot(browser, both.as_uri(), ROOT / "icon.png", 256, 256, profile)
             both.write_text(TAB.replace("PATH", json.loads((ROOT / "orca-plugin.json").read_text("utf-8"))["contributes"]["panels"][0]["icon"]["path"]), "utf-8")

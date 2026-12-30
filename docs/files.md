@@ -1,0 +1,35 @@
+# The files of the queue
+
+For whoever wants to show the queue elsewhere, or to look into it. Only the queue writes them.
+
+In the folder `ouroboros` of the common git folder, `.git/ouroboros` of the main checkout:
+
+| File | What is in it |
+|---|---|
+| `status.json` | what there is to show, see below. Written anew at each change, and every two seconds while something lands |
+| `about.json` | `call`: how the program is called in the project; `tickets`: the folder of the build tickets; `main`; `version` |
+| `runner.log` | what the queue did, with times |
+| `logs/` | what the commands of each landing said. The last 60 |
+| `history.jsonl` | how every branch ended |
+| `waiting/` | one file for each branch that waits |
+
+The queue works in two worktrees of its own below `%LOCALAPPDATA%/ouroboros` or `~/.cache/ouroboros`. One has the files and the last build, the other has none and is only for rebases. To begin from nothing, take them away with `git worktree remove --force` while nothing lands.
+
+## status.json
+
+Times are seconds since 1970.
+
+| Field | |
+|---|---|
+| `written` | when |
+| `alive` | the last sign of life. If something is there to do and this is older than 20 seconds, the queue is stopped |
+| `now` | null, or `branches`, `began`, `steps` (each with `name`, `began`, `ended`) and `tests` (`done` and `all`, or null). The steps are `rebase`, `build`, `tests`, `land` |
+| `waiting` | `branch`, `title`, `worker` (the folder of its worktree), `commit`, `since`, `held` (why it waits, or null), `again` (when it is tried again) |
+| `results` | the last 20, the newest first: `branch`, `title`, `worker`, `commit`, `state` (`landed`, `failed`, `taken out`), `tip` (what it is on main), `step` and `reason` if it failed, `log`, `ended`, `seconds` |
+| `usual_seconds` | how long a landing usually takes |
+| `main` | the short name of the commit |
+| `not_uploaded` | the commits on main that are not on `origin`, or null if it was never uploaded |
+
+## Tickets
+
+Every build that runs or waits has a file in the folder of the tickets. Its name is the time of asking, in tenths of a microsecond since the year 1 with 19 digits, then `-` and the process id. In it, with `|` between: the folder of the worktree, `True` if that is the main checkout, the time as `HH:MM`, `small`, `big` or `landing`, and, once it builds, the second when that began. A ticket whose process has ended does not count. `start/reserved` is how much memory is reserved, in percent, written while somebody waits.

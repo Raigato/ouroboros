@@ -1,0 +1,104 @@
+# Ouroboros
+
+A landing queue for one computer. Several people or coding agents work side by side, each in a git worktree of their own. Whoever has finished hands the branch in and goes on. Ouroboros brings it onto main.
+
+It takes one branch after the other, or a few together, and
+
+1. puts a copy of it on top of the newest main,
+2. writes generated files again,
+3. builds, and runs the tests,
+4. moves the local main forward to exactly what it has checked.
+
+If something is wrong, only that branch is out, with the reason and a log. If something is no fault of the branch, such as a file you have open in the main checkout, the branch waits and is tried again. **It never uploads anything.** Uploading main stays with you.
+
+A second queue is for builds: if many worktrees want to build at once, they take turns, and more build at the same time when the computer has room.
+
+![The panel for Orca, light and dark: two branches land, two wait, one worker builds, three have landed](docs/panel.png)
+
+Without the panel, `python ouroboros.py status` says the same:
+
+```
+OUROBOROS                                             main 79b21d6, 2 not uploaded
+
+NOW      faster-lists             Long lists open at once and fill while you ..
+         search-hints             Search offers words after three letters
+         rebase ok > build ok > TESTS 412/799 > land          1:44 of about 2 min
+
+WAITING  1  mail-texts            Mails about an order name the day it arrives
+
+BUILDS   Workers building their own unfinished work. These are not landings.
+         now  parcel-choice            building for 2:11, waited 7 min before
+
+LATELY   landed  12 min ago   saved-carts           1b0712c A cart is still t..
+         FAILED  47 min ago   vouchers              tests: 2 of 799 failed
+```
+
+## Start
+
+You need Python 3.12, git 2.40, and a project whose main checkout is an ordinary clone. It is used on Windows. The code for Linux and macOS is there, but nobody has tried it yet.
+
+1. Copy the file `ouroboros.py` into your project, at the top or in the folder of your scripts. It is the whole program and needs nothing else. So a clone of your project has everything, and everybody uses the same version. To update it, copy the file again.
+2. Write the settings file with `python ouroboros.py init`, and say in it how to build and test. This is enough for many projects:
+
+   ```toml
+   main = "main"
+   build = "make"
+   test = "make test"
+   ```
+
+3. Commit both on a branch, and hand it in as the first one:
+
+   ```
+   python ouroboros.py hand-in --wait
+   ```
+
+Everything the build and the tests write has to be in `.gitignore`, or the landing is refused.
+
+A coding agent can do all of this for you: see [the skill](#the-skill).
+
+## Every day
+
+| Command | What it does |
+|---|---|
+| `hand-in [branch]` | hands in what is committed. `--title "What it brings"` is shown to the others, `--wait` waits for the end |
+| `wait [branch]` | until it has ended: exit code 0 if it landed, 1 if not, and it says why |
+| `status` | what lands, waits, has ended, and who builds |
+| `follow` | after a landing: puts your branch onto the new main, without the commits that have landed |
+| `take-out [branch]` | out of the queue again |
+| `start` | tries at once what is held, and goes on after the queue was stopped |
+| `not-uploaded` | what is on main and not uploaded |
+| `build [--small] [-- command]` | builds this worktree when it is its turn, or runs the command |
+
+Nothing has to run all the time. The first `hand-in` starts the queue in the background, and it ends when nothing waits. If it is killed, for example with the computer, main is whole, and the next command goes on where it was.
+
+## The settings
+
+They stand in `ouroboros.toml` at the top of the project. Every setting, with an example for a larger project: [docs/settings.md](docs/settings.md). `python ouroboros.py settings` says whether the file is right.
+
+A branch is checked with its own settings, so a branch may change them. Handing in a branch runs its build and its tests on your computer: hand in only what you would build yourself.
+
+## The panel
+
+For Orca, an app for working with several coding agents: a panel in the right sidebar and an item in the status bar. It shows the queue of a project and only reads. This repository is the plugin. After cloning it:
+
+    orca plugin install <folder of the clone>
+
+Orca lists what the panel may do and asks for your yes. With several projects you choose one at the top of the panel. A project is in the list after its first hand-in.
+
+## The skill
+
+`skills/ouroboros-setup` is an [agent skill](https://agentskills.io). With it a coding agent sets Ouroboros up in your project, checks it with a harmless landing, and helps when something is wrong. Copy the folder to where your agent looks for skills. For Claude Code that is `.claude/skills/` in your project or in your home folder, for many others `.agents/skills/`. Then say: "Set up Ouroboros in this project."
+
+## Work on it
+
+```
+python tests/check_settings.py
+python tests/check_builds.py
+python tests/check_queue.py
+python tests/check_private.py
+orca plugin test .
+```
+
+The tests make small projects of their own in a temporary folder. `check_private.py` searches the files and the whole history for things that must not be public; your own words for it go into `.git/private-words`, which is never part of the repository. What the queue writes, for whoever wants to show it elsewhere: [docs/files.md](docs/files.md).
+
+MIT licence.
