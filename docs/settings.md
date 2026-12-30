@@ -85,6 +85,7 @@ The turns of `python ouroboros.py build`. The first ones always build. More do i
 |---|---|---|
 | `always` | 2 | how many build whatever the load |
 | `at_most` | 4 | and how many with room |
+| `needs_gb` | 0 | how much memory a build may take in its middle. While one runs, so much has to be free on top of `free_gb` of `[limit]` before something else begins, as a build that has just started does not show yet what it will need |
 | `gap` | 1 | seconds between two starts, for build tools that do not bear to start in the same moment |
 | `big`, `small` | `{ free_gb = 16, load = 80, seconds = 20 }`, `{ free_gb = 8, load = 90, seconds = 5 }` | what room is: free memory, the load of the processor in percent, and seconds since the last start |
 | `folder` | `ouroboros/builds` | where the tickets lie, below `%LOCALAPPDATA%` or `~/.cache`. Projects with the same folder share their turns |
@@ -99,6 +100,8 @@ So that the computer stays usable while others work on it. This table and the tu
 |---|---|---|
 | `processor` | 100 | how many percent of the processor all landings, builds and turns may use together. They get only so many of its threads, always the same ones, and so does all they start. A build of the main checkout is free of it. Not on macOS |
 | `card_memory` | 90 | the next turn begins only while the memory of the graphics card is not fuller than that, with what the program needs. For NVIDIA cards; others are not looked at |
+| `free_gb` | 0 | nothing new begins while less memory is free than that: no build, no turn, and no build or tests of a landing. What runs already goes on. `status` says why something waits. A landing also runs fewer groups of tests side by side if they would not leave so much. A build of the main checkout is free of it. Not on macOS. 0: nobody looks |
+| `patience` | 10 | minutes. After so long without that room a landing goes on all the same, and a build too as soon as no other one runs. For turns their own `patience` counts |
 
 A script that starts heavy programs without the queue can put itself under the limit with `python ouroboros.py limit --for <its process id>`, before it starts them. It may stand in any folder if it calls the copy of the program in the project by its path. In Git Bash on Windows the process id is `$(cat /proc/$$/winpid)`, as `$$` is one of its own.
 

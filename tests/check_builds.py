@@ -242,6 +242,23 @@ def room_on_the_card(p):
             ouroboros.card = lambda: (50, used, 16)
             answer = ouroboros.lacks(running, rule_, limit, 3, 99)
             assert wanted in answer if wanted else answer is None, f"{what}: {answer}"
+        settings = ouroboros.understand("[limit]\nfree_gb = 10\n[builds]\nneeds_gb = 16")
+        waits, builds_ = (SimpleNamespace(name=name, builds=has) for name, has in (("1", False), ("2", True)))
+        real, found, ouroboros.CACHE = ouroboros.tickets, [], p.cache
+        ouroboros.tickets = lambda *_: found
+        try:
+            for what, free, found, mine, wanted in [
+                ("Enough", (10, 50), [], None, None), ("Too little", (9, 50), [waits], None, "9 GB are free, 10 are needed for something new to begin"),
+                ("A build that runs may still take much", (25, 50), [waits, builds_], "1", "25 GB are free, 26 are needed for something new to begin beside a build"),
+                ("Room beside a build", (26, 50), [builds_], None, None), ("Its own build does not count", (10, 50), [builds_], "2", None),
+                ("A system that does not say it", (0, 0), [], None, None)]:
+                ouroboros.memory = lambda: free
+                answer = ouroboros.lack_of_memory(settings, mine)
+                assert (wanted in answer if wanted else answer is None), f"{what}: {answer}"
+            ouroboros.memory = lambda: (1, 99)
+            assert ouroboros.lack_of_memory(ouroboros.understand("")) is None, "without the setting nobody looks"
+        finally:
+            ouroboros.tickets, ouroboros.memory = real, lambda: (32, 50)
         ouroboros.card, ouroboros.processor = lambda: None, lambda: 95
         assert "the processor is busy" in ouroboros.lacks([], rule, limit, 0, 99)
     finally:
@@ -368,6 +385,25 @@ def goes_on_without_room(p):
     assert code == 0 and "memory is short" in said and "so it goes on all the same, alone" in said and "ran" in said, said
 
 
+def no_build_without_memory(p):
+    """It waits, status says why, and after a while it goes on. The main checkout waits for nobody."""
+    waits = begin(p, "one")
+    p.until(lambda: "No other one begins now: memory is short" in p.queue("status")[1])
+    assert begin(p, "main").wait(20) == 0 and waits.poll() is None, "the main checkout has waited"
+    said = waits.communicate(timeout=60)[0]
+    assert waits.returncode == 0 and "Memory is short" in said and "it goes on all the same" in said and "END" in said, said
+
+
+def no_build_beside_one_that_needs_much(p):
+    said, ((_, one_ends), (two_starts, _)) = times([begin(p, "one", seconds=6), begin(p, "two")])
+    assert two_starts >= one_ends and "beside a build" in said[1] and "all the same" not in said[1], said
+
+
+def no_turn_without_memory(p):
+    code, said = p.queue("turn", "game", "--", "python", "-c", "print('ran')")
+    assert code == 0 and "are needed for something new to begin" in said and "all the same, alone" in said and "ran" in said, said
+
+
 def follows_new_rules(p):
     """Who waits already does not go on waiting by rules that main has no more."""
     waits = p.start("turn", "game", "--", "python", "-c", "print('ran')", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -381,10 +417,14 @@ def follows_new_rules(p):
 follows_new_rules.project = {"files": {"a": "a\n", "ouroboros.toml": LATE.replace("patience", "minutes = 30\npatience = 10 #")}}
 turn_for_a_program.project = turn_that_is_held.project = {"files": {"a": "a\n", "ouroboros.toml": GAME}}
 one_start_after_the_other.project = {"files": {"a": "a\n", "ouroboros.toml": GAME.replace("at_most = 1\nseconds = 0", "at_most = 3\nseconds = 4")}}
+no_build_without_memory.project = {"files": {"a": "a\n", "ouroboros.toml": "[limit]\nfree_gb = 99999\npatience = 0.2\n"}}
+no_build_beside_one_that_needs_much.project = {"files": {"a": "a\n", "ouroboros.toml": "[limit]\nfree_gb = 0.001\n[builds]\nneeds_gb = 99999\n"}}
+no_turn_without_memory.project = {"files": {"a": "a\n", "ouroboros.toml": GAME.replace("at_most = 1", "at_most = 1\npatience = 0.05").replace("[limit]", "[limit]\nfree_gb = 99999")}}
 goes_on_without_room.project = {"files": {"a": "a\n", "ouroboros.toml": LATE}}
 
 CASES = [whose_turn, in_order, with_room, ends_with_its_program, answers_like_the_command, shown_apart_from_landings,
-         who_must_wait, last_place_for_small_ones, room_on_the_card, looks_again_before_it_starts, turn_for_a_program, one_start_after_the_other, turn_that_is_held, goes_on_without_room, follows_new_rules]
+         who_must_wait, last_place_for_small_ones, room_on_the_card, looks_again_before_it_starts, turn_for_a_program, one_start_after_the_other, turn_that_is_held, goes_on_without_room, no_build_without_memory,
+         no_build_beside_one_that_needs_much, no_turn_without_memory, follows_new_rules]
 
 if __name__ == "__main__":
     sys.exit(play_all(CASES))

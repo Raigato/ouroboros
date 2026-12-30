@@ -228,6 +228,17 @@ def tests_are_counted_and_none_is_left_out(p):
     assert runs == ["New.Late", "Rules", "Tools.Commands+Tools.Runs"], runs
 
 
+def waits_for_memory(p):
+    """A landing says that it waits, and after a while it goes on. The limit is that of main: a branch cannot lift it for itself."""
+    p.write(p.main, {"ouroboros.toml": SETTINGS + "\n[limit]\nfree_gb = 99999\npatience = 0.4\n"})
+    p.git("commit", "-qam", "Much memory has to be free")
+    p.worker("patient", {"ouroboros.toml": SETTINGS, "source/a.c": "b\n"})
+    p.queue("hand-in", "patient")
+    p.until(lambda: "99999 are needed" in ((p.status()["now"] or {}).get("short") or ""))
+    assert "waits: memory is short" in " ".join(p.queue("status")[1].split())
+    assert p.queue("wait", "patient")[0] == 0 and "it goes on all the same" in p.log(), p.log()
+
+
 def settings_come_with_the_branch(p):
     """A branch is checked by its own settings, and wrong ones do not land."""
     p.worker("typo", {"ouroboros.toml": SETTINGS.replace("no_build", "nobuild")})
@@ -299,7 +310,7 @@ def a_new_program_takes_over(p):
 
 CASES = [red_among_three, crash_while_building, branch_with_merges, files_in_the_main_checkout, many_starts_and_taking_out, two_at_once, conflict, red_build_and_docs,
          crash_while_moving, outdated_generated_file, main_moves_meanwhile, titles, tests_are_counted_and_none_is_left_out, settings_come_with_the_branch,
-         busy_build_is_tried_again, a_few_lines_are_enough, a_new_program_takes_over]
+         busy_build_is_tried_again, a_few_lines_are_enough, a_new_program_takes_over, waits_for_memory]
 
 if __name__ == "__main__":
     sys.exit(play_all(CASES))

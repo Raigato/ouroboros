@@ -23,7 +23,7 @@ Times are seconds since 1970.
 |---|---|
 | `written` | when |
 | `alive` | the last sign of life. If something is there to do and this is older than 20 seconds, the queue is stopped |
-| `now` | null, or `branches`, `began`, `steps` (each with `name`, `began`, `ended`) and `tests` (`done` and `all`, or null). The steps are `rebase`, `build`, `tests`, `land` |
+| `now` | null, or `branches`, `began`, `steps` (each with `name`, `began`, `ended`) `tests` (`done` and `all`, or null) and `short` (why it waits for memory, or null). The steps are `rebase`, `build`, `tests`, `land` |
 | `waiting` | `branch`, `title`, `worker` (the folder of its worktree), `commit`, `since`, `held` (why it waits, or null), `again` (when it is tried again) |
 | `results` | the last 20, the newest first: `branch`, `title`, `worker`, `commit`, `state` (`landed`, `failed`, `taken out`), `tip` (what it is on main), `step` and `reason` if it failed, `log`, `ended`, `seconds` |
 | `usual_seconds` | how long a landing usually takes |

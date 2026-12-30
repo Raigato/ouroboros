@@ -184,7 +184,7 @@ def room(free_gb, load, seconds):
 
 def rules_for_builds(value, where):
     big, small = room(16, 80, 20), room(8, 90, 5)
-    return a_table(value, where, folder=(a_text, "ouroboros/builds"), always=(a_count, 2), at_most=(a_count, 4), gap=(a_number, 1),
+    return a_table(value, where, folder=(a_text, "ouroboros/builds"), always=(a_count, 2), at_most=(a_count, 4), gap=(a_number, 1), needs_gb=(a_number, 0),
                    big=(big, big({}, "")), small=(small, small({}, "")))
 
 
@@ -199,7 +199,7 @@ def rules_for_a_turn(value, where):
 
 
 def a_limit(value, where):
-    return a_table(value, where, processor=(a_number, 100), card_memory=(a_number, 90))
+    return a_table(value, where, processor=(a_number, 100), card_memory=(a_number, 90), free_gb=(a_number, 0), patience=(a_number, 10))
 
 
 def many(kind):
@@ -502,7 +502,7 @@ def at_work(entries):
 
 def at_rest():
     with SHOWN:
-        for name in ("branches", "steps", "began", "tests"):
+        for name in ("branches", "steps", "began", "tests", "short"):
             NOW.pop(name, None)
         write_status()
 
@@ -528,7 +528,7 @@ def write_status():
     write_json(HOME / "status.json", {
         "written": time.time(),
         "alive": now.get("alive"),
-        "now": {"branches": at_it, "began": now["began"], "steps": now["steps"], "tests": now.get("tests")} if busy and now.get("steps") else None,
+        "now": {"branches": at_it, "began": now["began"], "steps": now["steps"], "tests": now.get("tests"), "short": now.get("short")} if busy and now.get("steps") else None,
         "waiting": [{**{key: entry[key] for key in ("branch", "title", "worker", "commit")}, "since": entry["at"], "held": entry.get("held"), "again": entry.get("again")}
                     for entry in queue if entry["branch"] not in busy],
         "results": [{key: old.get(key) for key in ("branch", "title", "worker", "state", "commit", "tip", "step", "reason", "log", "ended", "seconds")} for old in ended[:20]],
@@ -567,6 +567,19 @@ def memory():
         said = {line.split(":")[0]: int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()}
         return said["MemAvailable"] / 2 ** 20, round(100 - 100 * said["MemAvailable"] / said["MemTotal"])
     return 0, 0         # not known: then nobody gets more than the first ones always have
+
+
+def lack_of_memory(settings, mine=None):
+    """Why nothing new may begin, in a few words, or None. A build needs most of its memory only in its middle, long after its start: so while one
+    runs, other than that of the ticket mine, room for it is kept too."""
+    least, free = settings.limit.free_gb, memory()
+    if not least or not any(free):      # nobody asks for it, or this system does not say it
+        return None
+    building = settings.builds.needs_gb and any(each.builds and each.name != mine for each in tickets(ticket_folder(settings)))
+    needed = least + (settings.builds.needs_gb if building else 0)
+    if free[0] >= needed:
+        return None
+    return f"memory is short: {free[0]:.0f} GB are free, {needed:g} are needed for something new to begin{' beside a build' if building else ''}"
 
 
 def processor():
@@ -846,7 +859,7 @@ def take_turn(checkout, kind, settings, tell, asker=None):
     held = Ticket(folder / mine)
     try:
         held.write(f"{checkout}|{same(str(checkout), str(MAIN))}|{time.strftime('%H:%M')}|{kind}")
-        told, good = None, 0
+        told, good, first, calm = None, 0, None, 0
         while True:
             if asker and not is_running(asker):
                 raise Gone
@@ -863,16 +876,25 @@ def take_turn(checkout, kind, settings, tell, asker=None):
                 good = good + 1 if has_room and not is_wanted_elsewhere(settings.slow_while) else 0
             else:
                 good = 0
+            # The owner's build waits for nobody, and a landing has looked already. Whoever has waited long enough goes on when nobody else builds.
+            free_to_go = kind == "landing" or same(str(checkout), str(MAIN)) or not settings.limit.free_gb
+            short = None if free_to_go or turn == "no" else lack_of_memory(settings, mine)
+            first = first or (time.time() if short else None)
+            late = short and time.time() - first >= settings.limit.patience * MINUTE and not any(each.builds for each in queue)
+            calm = 0 if short else calm + 1
             # Twice in a row, as the load jumps.
-            if (turn == "yes" or good >= 2) and start_turn(held, mine, turn, folder, rules):
+            if (turn == "yes" or good >= 2) and (free_to_go or late or calm >= 2) and start_turn(
+                    held, mine, turn, folder, rules, None if free_to_go or late else lambda: lack_of_memory(settings, mine)):
+                if late:
+                    tell(f"No room for {settings.limit.patience:g} minutes, so it goes on all the same: {short}.")
                 return held
             now = ", ".join(("a landing" if each.kind == "landing" else re.split(r"[\\/]", each.root)[-1]) +
                             (f" since {time.strftime('%H:%M', time.localtime(each.began))}" if each.began else "") for each in queue if each.builds)
             say_ = (f"Waiting for a turn to build, {sum(not each.builds and each.name < mine for each in queue)} waiting before this one. "
-                    f"Building now: {now or 'nobody'}. To see them all: {CALL} status")
-            if say_ != told:
+                    f"Building now: {now or 'nobody'}. {f'{short[0].upper()}{short[1:]}. ' if short else ''}To see them all: {CALL} status")
+            if (plain := re.sub(r"[\d.]+ GB", "", say_)) != told:
                 tell(say_)
-                told = say_
+                told = plain
             time.sleep(0.7)
     except BaseException:
         held.close()
@@ -901,14 +923,14 @@ def begins(held, last):
     last.write(b"\x01")
 
 
-def start_turn(held, mine, turn, folder, rules):
+def start_turn(held, mine, turn, folder, rules, short=None):
     """Looks again whether it is still the turn, and lets a moment pass between two starts: some build tools do not bear to be started twice
     in the same one."""
     with one_start(folder) as last:
         used, left = last.seek(0, 2), rules.gap - since_start(folder)
         if turn != "yes" and used and left > 0:     # somebody else has just started: is there still room?
             return False
-        if whose_turn(tickets(folder, clear=True), mine, rules) not in (turn, "yes"):
+        if whose_turn(tickets(folder, clear=True), mine, rules) not in (turn, "yes") or short and short():
             return False
         if used and 0 < left <= rules.gap:
             time.sleep(left)
@@ -1027,7 +1049,7 @@ def wait_for_turn(name, settings, who, needs, gone, tell):
                 good = 0
             else:
                 first = first or time.time()
-                why = lacks(queue, rule, settings.limit, needs, since_start(folder))
+                why = lack_of_memory(settings) or lacks(queue, rule, settings.limit, needs, since_start(folder))
                 good = 0 if why else good + 1       # twice in a row, as the load jumps
                 late = why and time.time() - first >= rule.patience * MINUTE and not any(each.builds for each in queue)
                 if good >= 2 or late:
@@ -1126,7 +1148,7 @@ def turns():
     for name, rule in settings.turns.items():
         queue = tickets(folder := turn_folder(settings, name))
         first = next((each for each in queue if not each.builds and not must_wait(queue, each.name, rule, False)), None)
-        why = first and (lacks(queue, rule, settings.limit, float(first.kind or 0), since_start(folder)) or "it is the next one")
+        why = first and (lack_of_memory(settings) or lacks(queue, rule, settings.limit, float(first.kind or 0), since_start(folder)) or "it is the next one")
         # That others are running shows by itself. That a place is free, but not for a big one, does not.
         first = next((each for each in as_they_go(queue) if not each.builds), None)
         if not why and first and is_big(first, rule) and sum(each.builds for each in queue) < rule.at_most:
@@ -1235,9 +1257,28 @@ class Checks:
     def __init__(self, log, settings):
         self.log, self.settings, self.faults, self.guard = log, settings, [], threading.Lock()
         self.slow = is_wanted_elsewhere(settings.slow_while)
+        self.of_main = settings_of_main()       # the limit is for the whole computer, so that of a branch does not count
         log.write_text("", "utf-8")
         shutil.rmtree(HOME / "running", ignore_errors=True)
         (HOME / "running").mkdir(exist_ok=True)
+
+    def wait_for_memory(self):
+        """Before a build or the tests. Never longer than the patience of the settings, or nothing would land any more."""
+        first, calm, told = time.time(), 0, False
+        while self.of_main.limit.free_gb and calm < 2:
+            short = lack_of_memory(self.of_main)
+            if short and time.time() - first >= self.of_main.limit.patience * MINUTE:
+                say(f"  no room for {self.of_main.limit.patience:g} minutes, so it goes on all the same: {short}")
+                break
+            calm = 0 if short else calm + 1
+            if short and not told:
+                say(f"  waits, as {short}")
+                told = True
+            with SHOWN:
+                NOW["short"] = short
+            time.sleep(1)
+        with SHOWN:
+            NOW.pop("short", None)
 
     def output(self, what):
         """The file that a program writes what it says to, while it runs."""
@@ -1322,7 +1363,7 @@ class Checks:
     def test(self, one):
         """In its groups, side by side as far as the computer has room."""
         groups = one.groups or {one.name: []}
-        beside = 1 if self.slow else min(len(groups), one.side_by_side or len(groups), int(memory()[0] // one.memory) if one.memory else len(groups))
+        beside = 1 if self.slow else min(len(groups), one.side_by_side or len(groups), int(max(0, memory()[0] - self.of_main.limit.free_gb) // one.memory) if one.memory else len(groups))
         if beside <= 1 and one.groups and one.alone:
             groups = {"all": one.alone}
         for group in groups:        # else the count begins with that of the landing before
@@ -1403,6 +1444,7 @@ def check(tip, base, log):
     with concurrent.futures.ThreadPoolExecutor(len(settings.test) + 1) as pool, timed("all checks"):
         aside, due = [], [one for one in settings.test if one.always]
         if not known_good(content_for_tests(settings)):
+            checks.wait_for_memory()
             aside += [pool.submit(checks.test, one) for one in settings.test if one.early]
             due = [one for one in due if not one.early]
             if checks.build():
@@ -1410,6 +1452,7 @@ def check(tip, base, log):
                     if one.after_build and touched(one):
                         renew(checks, one)
                 step("tests")
+                checks.wait_for_memory()
                 due = [one for one in settings.test if not one.early]
         aside += [pool.submit(checks.test, one) for one in due if one.beside]
         for one in due:
@@ -1741,7 +1784,7 @@ def builds():
     return [each for each in tickets(ticket_folder(settings_of_main())) if each.kind != "landing"]
 
 
-def picture_of_builds(building, lack):
+def picture_of_builds(building, lack, no_room=None):
     """Apart from the landings: these are workers who build their own unfinished work. Nothing if nobody does."""
     if not building:
         return []
@@ -1754,6 +1797,8 @@ def picture_of_builds(building, lack):
             waited = int((one.began - one.asked) / 60) if one.began else 0
             since = "building" + (f" for {clock(time.time() - one.began)}" if one.began else "") + (f", waited {waited} min before" if waited else "")
             lines.append(" " * 9 + yellow("now  ") + fit(name_of_build(one), 25) + since)
+    if no_room and any(not each.builds and not each.main for each in building):
+        lines += textwrap.wrap(f"No other one begins now: {no_room}.", WIDE, initial_indent=" " * 9, subsequent_indent=" " * 9)
     for number, one in enumerate((each for each in building if not each.builds), 1):
         small = ", small: may go first" if one.kind == "small" else ""
         lines.append(" " * 9 + f"{number:<5}" + fit(name_of_build(one), 25) + f"waiting for {clock(time.time() - one.asked)}{small}")
@@ -1784,7 +1829,7 @@ def how_many(building):
     return ", ".join([f"{now} building"] * bool(now) + [f"{len(building) - now} waiting to build"] * (len(building) > now))
 
 
-def picture(status, building=(), lack=None, kinds=()):
+def picture(status, building=(), lack=None, kinds=(), no_room=None):
     """The lines that status prints, made from nothing but status.json and the tickets of the builds."""
     green, red, yellow = colors()
     left = status["not_uploaded"]
@@ -1811,6 +1856,8 @@ def picture(status, building=(), lack=None, kinds=()):
         plain = " > ".join(text for text, _ in parts)
         took = clock(time.time() - now["began"]) + (f" of about {max(1, round(status['usual_seconds'] / 60))} min" if status["usual_seconds"] else "")
         lines.append(" " * 9 + " > ".join(paint(text) for text, paint in parts) + took.rjust(max(len(took) + 1, WIDE - 9 - len(plain))))
+        if now.get("short") and not stopped:
+            lines += textwrap.wrap(f"waits: {now['short']}", WIDE, initial_indent=" " * 9, subsequent_indent=" " * 9)
     if status["waiting"]:
         lines.append("")
         for number, entry in enumerate(status["waiting"], 1):
@@ -1818,7 +1865,7 @@ def picture(status, building=(), lack=None, kinds=()):
             if entry["held"]:
                 again = f"at {time.strftime('%H:%M', time.localtime(entry['again']))}" if entry["again"] > time.time() else "next"
                 lines += textwrap.wrap(fit(f"tried again {again}: {entry['held']}", 400).rstrip(), WIDE, initial_indent=" " * 12, subsequent_indent=" " * 12)
-    lines += picture_of_builds(building, lack) + picture_of_turns(kinds)
+    lines += picture_of_builds(building, lack, no_room) + picture_of_turns(kinds)
     for number, old in enumerate(status["results"][:8]):
         if number == 0:
             lines.append("")
@@ -1925,7 +1972,7 @@ def show(as_json):
     write_status()      # main may have moved or been uploaded since
     status = read_json(HOME / "status.json")
     building = [] if as_json else builds()
-    print(json.dumps(status, indent=1) if as_json else "\n".join(picture(status, building, shortage() if building else None, turns())))
+    print(json.dumps(status, indent=1) if as_json else "\n".join(picture(status, building, shortage() if building else None, turns(), lack_of_memory(settings_of_main()) if building else None)))
     return 0
 
 
