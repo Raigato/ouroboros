@@ -50,6 +50,15 @@ for example in sorted((ROOT / "docs").glob("*.md")) + sorted(ROOT.glob("*.md")) 
         except ouroboros.Wrong as problem:
             check(False, f"An example in {example.relative_to(ROOT).as_posix()}: {problem}")
 
+SKILL = ROOT / "skills/ouroboros-setup"
+for own, copy in (("ouroboros.py", "assets/ouroboros.py"), ("docs/settings.md", "references/settings.md")):
+    check((ROOT / own).read_bytes() == (SKILL / copy).read_bytes(), f"The skill has the same {own}: else copy it to {SKILL.name}/{copy}")
+_, head, body = (SKILL / "SKILL.md").read_text("utf-8").split("---\n", 2)
+fields = dict(line.split(": ", 1) for line in head.splitlines())
+check(fields["name"] == SKILL.name and set(fields) <= {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+      and len(fields["description"]) <= 1024 and len(fields["compatibility"]) <= 500 and not any(": " in value for value in fields.values())
+      and len(body.splitlines()) < 500, "The head of the skill is as agentskills.io says")
+
 refused("biuld = 'make'", "biuld is no setting", "A typing error")
 refused("[build]\ninputs = ['a']", "build.run is missing", "What has to be there")
 refused("[[test]]\nrun = 'a'\nminutes = 'ten'", "test[1].minutes has to be a number", "A text for a number")

@@ -1,0 +1,1693 @@
+"""Ouroboros, a landing queue for one computer: hand in a finished branch and go on. The queue brings it onto main.
+
+    python ouroboros.py hand-in [branch] [--wait]   as it is committed now. Without a name: the branch checked out here.
+                                                    --title "What it brings, in one plain sentence"
+    python ouroboros.py status [--json]             what lands, what waits, how the last ones ended, and who builds
+    python ouroboros.py take-out [branch]           out of the queue again
+    python ouroboros.py wait [branch]               until it has ended: 0 if it landed, 1 if not, and it says why
+    python ouroboros.py follow                      after a landing: put the branch checked out here onto the new main
+    python ouroboros.py not-uploaded                what is on main and not uploaded
+    python ouroboros.py start                       go on after the queue was stopped. hand-in and wait do it too
+    python ouroboros.py build [--small] [-- ...]    build this checkout when it is its turn, or run the command after --
+    python ouroboros.py init                        write the settings file ouroboros.toml, to be filled in
+    python ouroboros.py settings                    whether ouroboros.toml is right, and what it says
+
+One program at a time works through the queue, in worktrees of its own. hand-in starts it, and it ends when nothing waits. It rebases
+a copy of the branch onto the newest main, renews the generated files, builds, runs every check, and moves main forward to exactly
+what it has checked. If something is wrong, only that branch is out. It uploads nothing. If it is killed, it goes on where main is.
+What is special in a project stands in its file ouroboros.toml: docs/settings.md. The fields of status.json: docs/files.md.
+
+This one file is the whole program. It needs Python 3.12 and git 2.40, and nothing else."""
+import sys
+
+if __name__ == "__main__" and not sys.flags.safe_path:
+    del sys.path[0]     # the folder of this file: a script of the project beside it, such as numbers.py, would be taken for a part of Python
+
+import argparse
+import concurrent.futures
+import contextlib
+import ctypes
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import textwrap
+import threading
+import time
+import traceback
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import quote
+
+if sys.version_info < (3, 12):
+    sys.exit("Ouroboros needs Python 3.12 or newer.")
+import tomllib
+
+VERSION = "0.3.0"
+MINUTE = 60
+AGAIN = 5 * MINUTE      # until a branch is tried again that could not land through no fault of its own
+WINDOWS = os.name == "nt"
+QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
+
+
+class Out(Exception):
+    """The branch cannot land as it is: at which step, why in a few words, and all there is to say."""
+
+    def __init__(self, step, reason, text):
+        super().__init__(text)
+        self.step, self.reason = step, reason
+
+
+class Later(Exception):
+    """Not the fault of the branch: it stays in the queue and is tried again."""
+
+
+class Wrong(Exception):
+    """The settings file cannot be used as it is."""
+
+
+# ---------------------------------------------------------------- Settings
+
+FILE = "ouroboros.toml"
+START_OF_SETTINGS = '''# Settings of Ouroboros, the landing queue. All of them: docs/settings.md of Ouroboros.
+main = "{main}"
+
+# Commands run in the root of the project. They are right if they end with 0.
+# build = "make"
+# test = "make test"
+
+# Whoever changes only this needs no build and no tests.
+# no_build = ["docs/", "README.md"]
+'''
+
+
+def a_text(value, where):
+    if not isinstance(value, str) or not value:
+        raise Wrong(f"{where} has to be a text.")
+    return value
+
+
+def yes_or_no(value, where):
+    if not isinstance(value, bool):
+        raise Wrong(f"{where} has to be true or false.")
+    return value
+
+
+def a_number(value, where):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        raise Wrong(f"{where} has to be a number.")
+    return value
+
+
+def a_count(value, where):
+    if not isinstance(value, int) or a_number(value, where) < 1:
+        raise Wrong(f"{where} has to be a whole number from 1 on.")
+    return value
+
+
+def some_texts(value, where):
+    if not isinstance(value, list):
+        raise Wrong(f"{where} has to be a list of texts.")
+    return [a_text(each, where) for each in value]
+
+
+def a_command(value, where):
+    """A text goes to the shell of the system. A list is a program and its arguments, without a shell."""
+    return a_text(value, where) if isinstance(value, str) else some_texts(value, where) or a_text("", where)
+
+
+def a_pattern(value, where):
+    try:
+        return re.compile(a_text(value, where), re.MULTILINE)
+    except re.error as problem:
+        raise Wrong(f"{where} is no regular expression: {problem}") from None
+
+
+def table_of(kind):
+    def read(value, where):
+        if not isinstance(value, dict):
+            raise Wrong(f"{where} has to be a table.")
+        return {name: kind(each, f"{where}.{name}") for name, each in value.items()}
+    return read
+
+
+def a_table(value, where, **known):
+    """The values of one table. known says for each name of which kind it is and what it is if it is missing; ... is one that has to be there."""
+    if not isinstance(value, dict):
+        raise Wrong(f"{where} has to be a table.")
+    front = f"{where}." if where else ""
+    if strange := [name for name in value if name not in known]:
+        raise Wrong(f"{front}{strange[0]} is no setting. There are: {', '.join(known)}.")
+    if missing := [name for name, (_, usual) in known.items() if usual is ... and name not in value]:
+        raise Wrong(f"{front}{missing[0]} is missing.")
+    return SimpleNamespace(**{name: kind(value[name], front + name) if name in value else usual for name, (kind, usual) in known.items()})
+
+
+def a_build(value, where):
+    return a_table({"run": value} if isinstance(value, (str, list)) else value, where,
+                   run=(a_command, ...), inputs=(some_texts, []), minutes=(a_number, 60), show=(a_pattern, None), later=(a_pattern, None))
+
+
+def a_test(value, where):
+    one = a_table({"run": value, "name": value} if isinstance(value, str) else value, where,
+                  name=(a_text, "tests"), run=(a_command, ...), fault=(a_text, None), minutes=(a_number, 15), show=(a_pattern, None),
+                  early=(yes_or_no, False), beside=(yes_or_no, False), always=(yes_or_no, False),
+                  log=(a_text, None), done=(a_pattern, None), all=(a_pattern, None), failed=(a_pattern, None), listed=(a_pattern, None), ran=(a_pattern, None),
+                  groups=(table_of(some_texts), {}), alone=(some_texts, []), join=(a_text, " "), side_by_side=(a_count, None), memory=(a_number, 0))
+    if bool(one.listed) != bool(one.ran):
+        raise Wrong(f"{where}: listed and ran belong together.")
+    if one.groups and "{tests}" not in str(one.run):
+        raise Wrong(f"{where}.run has to say with {{tests}} where the tests of a group go.")
+    for name in ("all", "failed", "listed", "ran"):
+        if (each := getattr(one, name)) and each.groups != 1:
+            raise Wrong(f"{where}.{name} needs one pair of round brackets, around what is to be read.")
+    return one
+
+
+def generated_files(value, where):
+    return a_table(value, where, files=(some_texts, ...), run=(a_command, ...), after_build=(yes_or_no, False), inputs=(some_texts, []), minutes=(a_number, 15))
+
+
+def room(free_gb, load, seconds):
+    usual = {"free_gb": free_gb, "load": load, "seconds": seconds}
+    return lambda value, where: a_table(value, where, **{name: (a_number, each) for name, each in usual.items()})
+
+
+def rules_for_builds(value, where):
+    big, small = room(16, 80, 20), room(8, 90, 5)
+    return a_table(value, where, folder=(a_text, "ouroboros/builds"), always=(a_count, 2), at_most=(a_count, 4), gap=(a_number, 1),
+                   big=(big, big({}, "")), small=(small, small({}, "")))
+
+
+def many(kind):
+    def read(value, where):
+        return [kind(each, f"{where}[{place}]" if isinstance(value, list) else where) for place, each in enumerate(value if isinstance(value, list) else [value], 1)]
+    return read
+
+
+def understand(content, where=FILE):
+    """The settings that a text says, with the usual value for what it does not say."""
+    try:
+        value = tomllib.loads(content)
+    except tomllib.TOMLDecodeError as problem:
+        raise Wrong(f"{where} cannot be read: {problem}") from None
+    try:
+        found = a_table(value, "", main=(a_text, None), build=(a_build, None), test=(many(a_test), []), generated=(many(generated_files), []), no_build=(some_texts, []),
+                        no_title=(some_texts, ["docs/", "doc/", "tests/", "test/", "README*", "CHANGELOG*"]), slow_while=(some_texts, []), at_once=(a_count, 4),
+                        environment=(table_of(a_text), {}), builds=(rules_for_builds, rules_for_builds({}, "builds")))
+        names_ = [one.name for one in found.test]
+        if len(set(names_)) < len(names_):
+            raise Wrong("Two tests have the same name.")
+    except Wrong as problem:
+        raise Wrong(f"{where}: {problem}") from None
+    found.written = [name for one in found.generated for name in one.files]
+    return found
+
+
+def settings_of(commit):
+    """Those of a commit, or None if it has none."""
+    there = try_git("show", f"{commit}:{FILE}", at=COMMON)
+    return understand(there.stdout, f"{FILE} of {commit.removeprefix('refs/heads/')[:40]}") if there.returncode == 0 else None
+
+
+def settings_of_main():
+    """What is wrong on main must not keep out the branch that puts it right, so the usual values count then."""
+    with contextlib.suppress(Wrong):
+        return settings_of(REF) or understand("")
+    return understand("")
+
+
+def settings_here():
+    """Those of the files of this checkout, else those of main."""
+    file = checkout_here() / FILE
+    return understand(file.read_text("utf-8-sig")) if file.exists() else settings_of(REF) or understand("")
+
+
+def fits(patterns):
+    """A function that says whether a path is one of these. A folder ends with /, * is anything but /, and ** anything."""
+    parts = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    ready = [re.compile("".join(parts.get(part) or re.escape(part) for part in re.split(r"(\*\*/|\*\*|\*|\?)", each)) + (".*" if each.endswith("/") else ""), re.DOTALL)
+             for each in patterns]
+    return lambda name: any(each.fullmatch(name) for each in ready)
+
+
+# ---------------------------------------------------------------- Git
+
+
+def clean_environment():
+    # A hook runs with variables that name the index and folder of the git command that called it.
+    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+
+def try_git(*arguments, at=None):
+    return subprocess.run(["git", *map(str, arguments)], cwd=at, env={**clean_environment(), "GIT_EDITOR": "true", "GIT_ASK_YESNO": "false"},
+                          stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", **QUIET)
+
+
+def git(*arguments, at=None):
+    return raw_git(*arguments, at=at).strip()
+
+
+def raw_git(*arguments, at=None):
+    answer = try_git(*arguments, at=at)
+    if answer.returncode:
+        raise RuntimeError(f"git {' '.join(map(str, arguments))[:200]}: {(answer.stderr or answer.stdout).strip()}")
+    return answer.stdout
+
+
+def is_in(commit, other):
+    return try_git("merge-base", "--is-ancestor", commit, other, at=COMMON).returncode == 0
+
+
+def names(*arguments, at=None):
+    return [name for name in raw_git(*arguments, "-z", at=at).split("\0") if name]
+
+
+def one_line(commit):
+    return git("log", "-1", "--format=%h %s", commit, at=COMMON)
+
+
+def find_places():
+    global COMMON, MAIN, HOME, CACHE, PLACE, WORK, SKETCH, BRANCH, REF, PROGRAM, CALL
+    found = try_git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if found.returncode:
+        sys.exit("This is no folder of a git project.")
+    COMMON = Path(found.stdout.strip()).resolve()
+    if COMMON.name != ".git":
+        sys.exit("Ouroboros needs a project with a main checkout, whose git folder is .git in it.")
+    MAIN = COMMON.parent
+    HOME = COMMON / "ouroboros"
+    CACHE = Path(os.environ.get("LOCALAPPDATA") if WINDOWS else os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    PLACE = CACHE / "ouroboros"
+    # Not inside the main checkout: what runs there would stand in the way of whoever works there.
+    mark = hashlib.sha1(str(COMMON).lower().encode()).hexdigest()[:8]
+    WORK = PLACE / f"{MAIN.name}-{mark}"
+    SKETCH = WORK.with_name(WORK.name + "-rebase")
+    BRANCH = main_branch()
+    REF = f"refs/heads/{BRANCH}"
+    PROGRAM, CALL = program_of_main()
+    for name in ("waiting", "logs"):
+        (HOME / name).mkdir(parents=True, exist_ok=True)
+
+
+def checkout_here():
+    found = try_git("rev-parse", "--show-toplevel")
+    return MAIN if found.returncode else Path(found.stdout.strip())
+
+
+def main_branch():
+    for folder in (checkout_here(), MAIN):
+        with contextlib.suppress(OSError, ValueError):
+            named = tomllib.loads((folder / FILE).read_text("utf-8-sig")).get("main")
+            if named and isinstance(named, str):
+                return named
+    return next((name for name in ("main", "master") if try_git("rev-parse", "-q", "--verify", f"refs/heads/{name}", at=COMMON).returncode == 0),
+                try_git("symbolic-ref", "-q", "--short", "HEAD", at=MAIN).stdout.strip() or "main")
+
+
+def program_of_main():
+    """Which program works through the queue, and how to call it. If the project has a copy of it: always the one of the main checkout."""
+    own = Path(__file__).resolve()
+    found = try_git("rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", at=own.parent).stdout.splitlines()
+    if len(found) == 2 and Path(found[0]).resolve() == COMMON:
+        name = own.relative_to(Path(found[1]).resolve()).as_posix()
+        return MAIN / name if (MAIN / name).exists() else own, call(name)
+    return own, call(own)
+
+
+def call(program):
+    return f"{'python' if WINDOWS else 'python3'} " + (f'"{program}"' if " " in str(program) else str(program))
+
+
+# ---------------------------------------------------------------- Files of the queue
+
+
+class Lock:
+    """Held by one program at a time. The system lets go of it if the program is killed."""
+
+    def __init__(self, name):
+        self.path = HOME / name
+
+    def take(self):
+        self.file = open(self.path, "a+")
+        try:
+            if WINDOWS:
+                import msvcrt
+                self.file.seek(0)
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            self.file.close()
+            return False
+
+    def release(self):
+        self.file.close()
+
+    def __enter__(self):
+        while not self.take():
+            time.sleep(0.05)
+
+    def __exit__(self, *_):
+        self.release()
+
+
+def patiently(action):
+    """Windows refuses for a moment while another program reads the file."""
+    for _ in range(100):
+        with contextlib.suppress(PermissionError):
+            return action()
+        time.sleep(0.05)
+    return action()
+
+
+def write_json(file, value):
+    new = file.with_name(f"{file.name}.{os.getpid()}-{threading.get_ident()}.new")
+    new.write_text(json.dumps(value, indent=1), "utf-8")
+    patiently(lambda: os.replace(new, file))
+
+
+def read_json(file):
+    try:
+        return json.loads(patiently(lambda: file.read_text("utf-8")))
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def waiting_file(branch):
+    return HOME / "waiting" / f"{quote(branch, safe='')}.json"
+
+
+def waiting():
+    found = [read_json(file) for file in (HOME / "waiting").glob("*.json")]
+    return sorted((entry for entry in found if entry), key=lambda entry: entry["at"])
+
+
+def still_waits(entry):
+    now = read_json(waiting_file(entry["branch"]))
+    return bool(now) and now["commit"] == entry["commit"]
+
+
+def finish(entry, state, text, step=None, reason=None, **more):
+    """Writes how it ended, then takes the branch out, unless it was handed in anew meanwhile."""
+    began = NOW.get("began") or time.time()
+    result = {"branch": entry["branch"], "title": entry["title"], "worker": entry["worker"], "commit": entry["commit"], "state": state, "step": step,
+              "reason": reason, "text": text, "ended": time.time(), "seconds": round(time.time() - began), **more}
+    with open(HOME / "history.jsonl", "a", encoding="utf-8") as file:
+        file.write(json.dumps(result) + "\n")
+    if still_waits(entry):
+        patiently(lambda: waiting_file(entry["branch"]).unlink(missing_ok=True))
+    say(f"{entry['branch']}: {state}. {reason or text.splitlines()[0]}")
+    write_status()
+
+
+def hold(entry, why):
+    with Lock("state"):
+        if still_waits(entry):
+            write_json(waiting_file(entry["branch"]), {**entry, "held": why, "again": time.time() + AGAIN})
+    say(f"{entry['branch']} waits: {why}")
+
+
+def history():
+    """How every branch ended, the newest first. A line that a crash cut off does not count."""
+    found = []
+    with contextlib.suppress(FileNotFoundError):
+        for line in (HOME / "history.jsonl").read_text("utf-8").splitlines():
+            with contextlib.suppress(ValueError):
+                found.append(json.loads(line))
+    return found[::-1]
+
+
+def landed_before():
+    """What has landed, the newest first: which commit was handed in, and what became of it on main."""
+    return [old for old in history() if old["state"] == "landed" and old.get("tip")]
+
+
+def say(text):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}"
+    with open(HOME / "runner.log", "a", encoding="utf-8") as file:
+        file.write(line + "\n")
+
+
+@contextlib.contextmanager
+def timed(what):
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        say(f"  {time.monotonic() - start:6.1f} s  {what}")
+
+
+# ---------------------------------------------------------------- What everybody can see
+
+STEPS = ["rebase", "build", "tests", "land"]
+ALIVE = 20              # seconds without a sign of life after which the queue counts as stopped
+SHOWN = threading.RLock()
+NOW = {}                # what this program does, if it is the one that works through the queue
+
+
+def step(name):
+    """The queue begins with a step. Going back to the first one is a new landing."""
+    with SHOWN:
+        if name == STEPS[0] or not NOW.get("steps"):
+            NOW["steps"], NOW["began"] = [], time.time()
+        if NOW["steps"]:
+            NOW["steps"][-1]["ended"] = time.time()
+        NOW["steps"].append({"name": name, "began": time.time(), "ended": None})
+        NOW.pop("tests", None)
+        write_status()
+
+
+def at_work(entries):
+    with SHOWN:
+        NOW["branches"] = [{key: entry[key] for key in ("branch", "title", "worker", "commit")} for entry in entries]
+        write_status()
+
+
+def at_rest():
+    with SHOWN:
+        for name in ("branches", "steps", "began", "tests"):
+            NOW.pop(name, None)
+        write_status()
+
+
+def write_status():
+    """status.json for whoever shows the queue. docs/files.md describes the fields: change both together."""
+    with SHOWN:
+        if NOW.get("alive"):
+            write_json(HOME / "now.json", NOW)
+    now, ended = read_json(HOME / "now.json") or {}, history()
+    busy = {each["branch"] for each in now.get("branches", ())}
+    main = git("rev-parse", "--short", REF, at=COMMON)
+    left = try_git("log", "--format=%h %s", f"refs/remotes/origin/{BRANCH}..{REF}", at=COMMON)
+    took = [old["seconds"] for old in ended if old["state"] == "landed" and old.get("tip") and old["seconds"]][:10]
+    about = {"call": CALL, "tickets": str(ticket_folder(settings_of_main())), "main": BRANCH, "version": VERSION}
+    if read_json(HOME / "about.json") != about:        # where the panel finds the rest
+        write_json(HOME / "about.json", about)
+    write_json(HOME / "status.json", {
+        "written": time.time(),
+        "alive": now.get("alive"),
+        "now": {"branches": now["branches"], "began": now["began"], "steps": now["steps"], "tests": now.get("tests")} if busy and now.get("steps") else None,
+        "waiting": [{**{key: entry[key] for key in ("branch", "title", "worker", "commit")}, "since": entry["at"], "held": entry.get("held"), "again": entry.get("again")}
+                    for entry in waiting() if entry["branch"] not in busy],
+        "results": [{key: old.get(key) for key in ("branch", "title", "worker", "state", "commit", "tip", "step", "reason", "log", "ended", "seconds")} for old in ended[:20]],
+        "usual_seconds": round(statistics.median(took)) if took else None,
+        "main": main,
+        "not_uploaded": left.stdout.splitlines() if left.returncode == 0 else None,
+    })
+
+
+def give_signs_of_life(end):
+    while not end.wait(2):
+        try:
+            with SHOWN:
+                if end.is_set():
+                    return
+                NOW["alive"] = time.time()
+                if NOW.get("steps") and NOW["steps"][-1]["name"] == "tests":
+                    NOW["tests"] = count_tests()
+                write_status()
+        except Exception as failure:        # it only shows something, so it must not stop anything
+            say(f"  the status could not be written: {failure}")
+
+
+# ---------------------------------------------------------------- The computer
+
+
+def memory():
+    """What is free in GB, the smaller one of what is really free and what programs can still reserve, and how much of all is reserved in percent."""
+    if WINDOWS:
+        status = (ctypes.c_uint64 * 8)()        # MEMORYSTATUSEX
+        status[0] = ctypes.sizeof(status)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(status)
+        free, total, left = status[2], status[3], status[4]
+        return min(free, left) / 2 ** 30, round(100 - 100 * left / total)
+    with contextlib.suppress(OSError, KeyError):
+        said = {line.split(":")[0]: int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()}
+        return said["MemAvailable"] / 2 ** 20, round(100 - 100 * said["MemAvailable"] / said["MemTotal"])
+    return 0, 0         # not known: then nobody gets more than the first ones always have
+
+
+def processor():
+    """How busy it is, in percent."""
+    if not WINDOWS:
+        return min(100, 100 * os.getloadavg()[0] / (os.cpu_count() or 1))
+    before, after = (ctypes.c_uint64 * 3)(), (ctypes.c_uint64 * 3)()
+    for times in (before, after):
+        ctypes.windll.kernel32.GetSystemTimes(*(ctypes.byref(times, place * 8) for place in range(3)))
+        time.sleep(0 if times is after else 0.4)
+    idle, kernel, user = (new - old for new, old in zip(after, before))
+    return 100 - 100 * idle / max(1, kernel + user)
+
+
+def shortage():
+    """What builds lack at the moment, in a few words, or None. The same limits as in the panel."""
+    free, reserved = memory()
+    if not reserved:
+        return None
+    if free < 4 or reserved >= 80:
+        return "memory is short"
+    return "the processor is busy" if processor() > 95 else None
+
+
+def is_wanted_elsewhere(programs):
+    """Whether one of the programs runs for which the queue goes slow."""
+    if not programs:
+        return False
+    if WINDOWS:
+        said = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, errors="replace", **QUIET).stdout
+        running = {line.split('"')[1].lower() for line in said.splitlines() if line.startswith('"')}
+    else:
+        running = {Path(line.strip()).name.lower() for line in subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True).stdout.splitlines()}
+    return any(fnmatch.filter(running, each.lower()) for each in programs)
+
+
+def is_running(process):
+    if not WINDOWS:
+        try:
+            os.kill(process, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
+    windows = ctypes.WinDLL("kernel32", use_last_error=True)
+    windows.OpenProcess.restype = ctypes.c_void_p
+    handle = windows.OpenProcess(0x100000, False, process)      # SYNCHRONIZE
+    if not handle:
+        return ctypes.get_last_error() == 5     # there, but of another user
+    ended = windows.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0
+    windows.CloseHandle(ctypes.c_void_p(handle))
+    return not ended
+
+
+class Leash:
+    """What a program has started ends with it. On Windows it is a job, and holds also when the queue itself is killed."""
+
+    def __init__(self, process):
+        self.process, self.job = process, None
+        if not WINDOWS:
+            return
+        windows = ctypes.WinDLL("kernel32", use_last_error=True)
+        windows.CreateJobObjectW.restype = ctypes.c_void_p
+        self.windows, self.job = windows, ctypes.c_void_p(windows.CreateJobObjectW(None, None))
+        limits = (ctypes.c_uint64 * 18)()       # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        limits[2] = 0x2000                      # its LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        windows.SetInformationJobObject(self.job, 9, limits, ctypes.sizeof(limits))
+        windows.AssignProcessToJobObject(self.job, ctypes.c_void_p(int(process._handle)))
+
+    def close(self):
+        if self.job:
+            self.windows.CloseHandle(self.job)
+            self.job = None
+        elif not WINDOWS:
+            import signal
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.process.pid, signal.SIGKILL)
+
+
+def launch(run, slow=None, **options):
+    """Starts a command of the settings: a text through the shell, a list without one. python is the Python that runs this."""
+    if isinstance(run, str):
+        ready = run if WINDOWS else ["/bin/sh", "-c", run]
+    else:
+        ready = [sys.executable if run[0] == "python" else run[0] if "/" in run[0] or "\\" in run[0] else shutil.which(run[0]) or run[0], *run[1:]]
+    if WINDOWS:
+        if slow is not None:
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW | (subprocess.IDLE_PRIORITY_CLASS if slow else subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+        return subprocess.Popen(ready, shell=isinstance(run, str), **options)
+    return subprocess.Popen(["nice", "-n", "19" if slow else "5", *ready] if slow is not None else ready, start_new_session=True, **options)
+
+
+# ---------------------------------------------------------------- Turns to build
+
+# Every build of this computer that runs or waits has a ticket: a file that its program holds open, named after the time of asking and the
+# process, so that they stand in order. If the program is killed, nobody holds it, and the next one that looks clears it away. In it:
+#     checkout|is it the main one|time of asking|small, big or landing      and once it builds      |second since 1970 when that began
+# The panel reads them too: change both together. A ticket that ends after the time is of a program from before there were kinds: it builds
+# if it is one of the first two.
+
+
+def ticket_folder(settings):
+    return CACHE / settings.builds.folder
+
+
+class Ticket:
+    """Others can read it while it is held, but not remove it."""
+
+    def __init__(self, file):
+        self.file, self.stream = file, open_alone(file, ticket=True)
+
+    def write(self, said):
+        self.stream.write(said.encode())
+
+    def close(self):
+        self.stream.close()
+        with contextlib.suppress(OSError):      # another one reads it just now, or has cleared it away
+            self.file.unlink()
+
+
+def open_alone(file, ticket):
+    """A ticket, or else a file for one program at a time."""
+    if WINDOWS:
+        import msvcrt
+        windows = ctypes.WinDLL("kernel32", use_last_error=True)
+        windows.CreateFileW.restype = ctypes.c_void_p
+        # Write, others may read, only a new one. Or: read and write, nobody else, new or old.
+        handle = windows.CreateFileW(str(file), *((0x40000000, 1, None, 1) if ticket else (0xC0000000, 0, None, 4)), 0x80, None)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return open(msvcrt.open_osfhandle(handle, os.O_BINARY), "wb" if ticket else "r+b", buffering=0)
+    import fcntl
+    if not ticket:
+        held = open(file, "a+b", buffering=0)
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            held.close()
+            raise
+        return held
+    new = file.with_name(f"new-{file.name}")        # under its real name only when it is held, or another one would clear it away
+    held = open(new, "xb", buffering=0)
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    new.rename(file)
+    return held
+
+
+def clear_away(file):
+    """Works only for a ticket that nobody holds, as after a power cut."""
+    if not WINDOWS:
+        import fcntl
+        with open(file, "rb") as held:
+            fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    file.unlink()
+
+
+def tickets(folder, clear=False):
+    """Who builds and who waits to, in the order they asked."""
+    found = []
+    for file in sorted(folder.glob("*-*")):
+        if not re.fullmatch(r"\d{19}-\d+", file.name):
+            continue
+        if clear:
+            with contextlib.suppress(OSError):
+                clear_away(file)
+                continue
+        try:
+            root, is_main, asked, *more = file.read_text("utf-8").split("|")
+        except (OSError, ValueError):       # it has just ended, or just begun
+            continue
+        ticks, process = file.name.split("-")
+        if not clear and not is_running(int(process)):
+            continue
+        one = SimpleNamespace(name=file.name, root=root, main=is_main == "True", kind=more[0] if more else None, asked=(int(ticks) - EPOCH) / 10 ** 7,
+                              began=int(more[1]) if len(more) > 1 else None)
+        one.builds = bool(one.began) if more else not any(same(each.root, root) for each in found) and (one.main or sum(not each.main for each in found) < 2)
+        found.append(one)
+    return found
+
+
+EPOCH = 621355968000000000      # 1970 in the ticks of .NET, which count from the year 1 in tenths of a microsecond
+
+
+def same(one, other):
+    return one.lower() == other.lower() if WINDOWS else one == other
+
+
+def whose_turn(queue, mine, rules):
+    """For one ticket: yes, no, or if there is room."""
+    me = next((each for each in queue if each.name == mine), None)
+    if not me:
+        return "no"
+    before = [each for each in queue if each.name < mine]
+    if any(same(each.root, me.root) for each in before):        # the same checkout never twice at once
+        return "no"
+    if me.main or me.kind == "landing" or sum(not each.main for each in before) < rules.always:
+        return "yes"
+    if any(each.main and each.builds for each in queue) or sum(each.builds for each in queue) >= rules.at_most:
+        return "no"
+    # Small ones first, then in order. Not one whose checkout is building.
+    could = [each for each in queue if not each.builds and each.kind in ("small", "big") and not any(other.name < each.name and same(other.root, each.root) for other in queue)]
+    return "if there is room" if could and min(could, key=lambda each: (each.kind != "small", each.name)) is me else "no"
+
+
+def since_start(folder):
+    """Seconds since the last build started."""
+    try:
+        return time.time() - (folder / "start/last").stat().st_mtime
+    except OSError:
+        return float("inf")
+
+
+class Gone(Exception):
+    """Whoever asked for the build has ended."""
+
+
+def take_turn(checkout, kind, settings, tell, asker=None):
+    """Waits until it is the turn of this checkout, and returns the ticket: closing it ends the turn."""
+    folder, rules = ticket_folder(settings), settings.builds
+    (folder / "start").mkdir(parents=True, exist_ok=True)
+    mine = f"{time.time_ns() // 100 + EPOCH:019}-{os.getpid()}"
+    held = Ticket(folder / mine)
+    try:
+        held.write(f"{checkout}|{same(str(checkout), str(MAIN))}|{time.strftime('%H:%M')}|{kind}")
+        told, good = None, 0
+        while True:
+            if asker and not is_running(asker):
+                raise Gone
+            queue = tickets(folder, clear=True)
+            turn = whose_turn(queue, mine, rules)
+            # For the panel, which cannot ask Windows for it itself. One of those who wait writes it every ten seconds.
+            shown = folder / "start/reserved"
+            if turn != "no" or not shown.exists() or time.time() - shown.stat().st_mtime > 10:
+                with contextlib.suppress(OSError):      # another one writes it
+                    shown.write_text(str(memory()[1]), "utf-8")
+            if turn == "if there is room":
+                needs = getattr(rules, kind)
+                has_room = memory()[0] >= needs.free_gb and since_start(folder) >= needs.seconds and processor() <= needs.load
+                good = good + 1 if has_room and not is_wanted_elsewhere(settings.slow_while) else 0
+            else:
+                good = 0
+            # Twice in a row, as the load jumps.
+            if (turn == "yes" or good >= 2) and start_turn(held, mine, turn, folder, rules):
+                return held
+            now = ", ".join(("a landing" if each.kind == "landing" else re.split(r"[\\/]", each.root)[-1]) +
+                            (f" since {time.strftime('%H:%M', time.localtime(each.began))}" if each.began else "") for each in queue if each.builds)
+            say_ = (f"Waiting for a turn to build, {sum(not each.builds and each.name < mine for each in queue)} waiting before this one. "
+                    f"Building now: {now or 'nobody'}. To see them all: {CALL} status")
+            if say_ != told:
+                tell(say_)
+                told = say_
+            time.sleep(0.7)
+    except BaseException:
+        held.close()
+        raise
+
+
+def start_turn(held, mine, turn, folder, rules):
+    """One start at a time, so two never take the same place. Looks again whether it is still the turn, and lets a moment pass between two
+    starts: some build tools do not bear to be started twice in the same one."""
+    while True:
+        try:
+            last = open_alone(folder / "start/last", ticket=False)
+            break
+        except OSError:
+            time.sleep(0.1)
+    try:
+        used, left = last.seek(0, 2), rules.gap - since_start(folder)
+        if turn != "yes" and used and left > 0:     # somebody else has just started: is there still room?
+            return False
+        if whose_turn(tickets(folder, clear=True), mine, rules) not in (turn, "yes"):
+            return False
+        if used and 0 < left <= rules.gap:
+            time.sleep(left)
+        held.write(f"|{int(time.time())}")
+        last.truncate(0)
+        last.seek(0)
+        last.write(b"\x01")
+        return True
+    finally:
+        last.close()
+
+
+def build(small, words):
+    """The build of this checkout, or another command in its place, when it is its turn. Returns its exit code."""
+    top, settings = checkout_here(), settings_here()
+    run = words or settings.build and settings.build.run
+    if not run:
+        sys.exit(f"{FILE} does not say how to build. Name a command after --, or set build.")
+    options = {"env": {**os.environ, "OUROBOROS_TURN": str(top)}, "cwd": None if words else top}
+    if same(os.environ.get("OUROBOROS_TURN", ""), str(top)):        # a landing or this very command has asked already
+        return launch(run, **options).wait()
+    kind = "landing" if same(str(top)[:len(str(PLACE)) + 1], f"{PLACE}{os.sep}") else "small" if small else "big"
+    try:
+        held = take_turn(top, kind, settings, lambda line: print(line, flush=True), os.getppid())
+    except Gone:
+        return 1
+    with contextlib.closing(held):
+        process = launch(run, **options)
+        leash = Leash(process)
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            leash.close()
+            process.wait()
+
+
+# ---------------------------------------------------------------- The commits that become main
+
+
+def carefully(written=None):
+    """Options for the worktrees of the queue: no hooks, and generated files never collide."""
+    attributes = HOME / "attributes"
+    if written is not None:
+        attributes.write_text("".join(f"{json.dumps(name)} merge=generated\n" for name in written), "utf-8")
+    return ["-c", f"core.hooksPath={(HOME / 'no-hooks').as_posix()}", "-c", f"core.attributesFile={attributes.as_posix()}",
+            "-c", "merge.generated.driver=true", "-c", "commit.gpgSign=false", "-c", "rebase.autoStash=false", "-c", "advice.detachedHead=false"]
+
+
+def start_of(commit, onto):
+    """The commit after which the branch's own work starts. If its older part has landed, that part stands on main as other
+    commits, and only what came after it is new."""
+    best = git("merge-base", commit, onto, at=COMMON)
+    count = int(git("rev-list", "--count", f"{best}..{commit}", at=COMMON))
+    for old in landed_before():
+        # Not if the branch has followed main since.
+        if old["commit"] != best and is_in(old["commit"], commit) and not is_in(old["tip"], commit) and is_in(old["tip"], onto):
+            left = int(git("rev-list", "--count", f"{old['commit']}..{commit}", f"^{best}", at=COMMON))
+            if left < count:
+                best, count = old["commit"], left
+    return best
+
+
+def onto_main(entry, onto, written):
+    """The branch's commits on top of another commit. Works in a worktree without files, so the one that builds sees only the end."""
+    commit = entry["commit"]
+    if try_git("cat-file", "-e", f"{commit}^{{commit}}", at=COMMON).returncode:
+        raise Out("rebase", "the commit is gone", "The commit handed in is gone. Hand the branch in again.")
+    start = start_of(commit, onto)
+    if start == commit:
+        return onto
+    options = carefully(written)
+    merged = try_git(*options, "merge-tree", "--write-tree", "--name-only", "--no-messages", f"--merge-base={start}", onto, commit, at=SKETCH)
+    if merged.returncode not in (0, 1):
+        raise Later(f"git could not compare the branch with {BRANCH}: {merged.stderr.strip()}")
+    tree, *collide = merged.stdout.split("\n\n")[0].splitlines()
+    rebased = try_git(*options, "-c", "core.sparseCheckout=true", "rebase", "--no-fork-point", "--empty=drop", "--onto", onto, start, commit, at=SKETCH)
+    if rebased.returncode:
+        collide = collide or names("diff", "--name-only", "--diff-filter=U", at=SKETCH)
+        try_git(*options, "-c", "core.sparseCheckout=true", "rebase", "--abort", at=SKETCH)
+        tip = None
+    else:
+        tip = git("rev-parse", "HEAD", at=SKETCH)
+    if merged.returncode == 0:
+        but_generated = pathspecs(written, "exclude,glob")
+        if tip and try_git("diff", "--quiet", tree, tip, "--", ".", *but_generated, at=SKETCH).returncode == 0:
+            return tip
+        # A rebase leaves out merges, and with them what was solved in one. The content is that of a merge, as one commit.
+        return as_one_commit(tree, onto, start, commit)
+    if tip and not git("rev-list", "--merges", f"{start}..{commit}", "--not", onto, at=COMMON):
+        return tip
+    raise Out("rebase", f"collides in {len(collide)} files" if len(collide) > 1 else f"collides in {Path(collide[0]).name}", f"It collides with {BRANCH} in:\n" + "\n".join(f"  {name}" for name in collide) +
+              f"\nPut the branch onto {BRANCH}, solve it, check it, and hand it in again:\n"
+              f"  git rebase {f'--onto {BRANCH} {start[:10]}' if start != git('merge-base', commit, onto, at=COMMON) else BRANCH}\n" +
+              (f"If one of these collides too, take either side, as the queue writes them again: {', '.join(written)}" if written else ""))
+
+
+def as_one_commit(tree, onto, start, commit):
+    # The last one of the branch itself: what its merges took in from main is not its work.
+    last = git("log", "-1", "--no-merges", "--format=%H", f"{start}..{commit}", "--not", onto, at=COMMON) or commit
+    message = git("log", "-1", "--format=%B", last, at=COMMON)
+    originals = raw_git("log", "--no-merges", "--reverse", "--format=  %h %s", f"{start}..{commit}", "--not", onto, at=COMMON)
+    author = git("log", "-1", "--format=%an%n%ae%n%aI", last, at=COMMON).splitlines()
+    text = f"{message}\n\nOne commit in place of these, whose merges no rebase can repeat:\n{originals}"
+    made = subprocess.run(["git", "commit-tree", tree, "-p", onto, "-F", "-"], cwd=SKETCH, input=text, capture_output=True, encoding="utf-8", check=True,
+                          env={**clean_environment(), **dict(zip(("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"), author))}, **QUIET)
+    return made.stdout.strip()
+
+
+# ---------------------------------------------------------------- Programs of the checks
+
+COUNTED = []            # where the tests that run write how far they are
+
+
+def count_tests():
+    """How many tests of how many are done, from what they write meanwhile. None if the settings do not say how to read it."""
+    done = every = 0
+    for one in COUNTED:
+        for file in one.files:
+            with contextlib.suppress(OSError):
+                said = file.read_text("utf-8-sig", "replace")
+                done += len(one.done.findall(said))
+                every += last_number(one.all, said)
+    return {"done": done, "all": max(every, done)} if COUNTED else None
+
+
+def last_number(wanted, said):
+    found = [each for each in wanted.findall(said) if each.isdigit()] if wanted else []
+    return int(found[-1]) if found else 0
+
+
+class Checks:
+    """Every check of one state of the project, with one log."""
+
+    def __init__(self, log, settings):
+        self.log, self.settings, self.faults, self.guard = log, settings, [], threading.Lock()
+        self.slow = is_wanted_elsewhere(settings.slow_while)
+        log.write_text("", "utf-8")
+        shutil.rmtree(HOME / "running", ignore_errors=True)
+        (HOME / "running").mkdir(exist_ok=True)
+
+    def output(self, what):
+        """The file that a program writes what it says to, while it runs."""
+        return HOME / "running" / f"{re.sub(r'[^A-Za-z0-9]+', '-', what)[:60]}-{hashlib.sha1(what.encode()).hexdigest()[:6]}.txt"
+
+    def run(self, what, run, minutes):
+        """Returns whether it went well, and what it said."""
+        began = time.monotonic()
+        environment = {**clean_environment(), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "OUROBOROS_TURN": str(WORK),
+                       **{name: value.replace("{pid}", str(os.getpid())) for name, value in self.settings.environment.items()}}
+        with open(self.output(what), "wb") as file:
+            try:
+                process = launch(run, self.slow, cwd=WORK, env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT)
+            except OSError as problem:
+                return False, f"{run if isinstance(run, str) else run[0]} cannot be started: {problem}"
+            leash, late = Leash(process), False
+            try:
+                process.wait(minutes * MINUTE)
+            except subprocess.TimeoutExpired:
+                late = True
+            leash.close()
+            process.wait()
+        said = self.output(what).read_text("utf-8", "replace")
+        seconds = time.monotonic() - began
+        say(f"  {seconds:6.1f} s  {what}{'' if process.returncode == 0 else ': not good'}")
+        with self.guard, open(self.log, "a", encoding="utf-8") as file:
+            file.write(f"======== {what}: {seconds:.0f} s, exit code {process.returncode}{', stopped as it took too long' if late else ''}\n{said}\n")
+        if late:
+            raise Later(f"{what} took more than {minutes:g} minutes. Log: {self.log}")
+        return process.returncode == 0, said
+
+    def fault(self, step, reason, said, show=None):
+        lines = [line.strip()[:300] for line in said.splitlines() if show and show.search(line)]
+        with self.guard:
+            self.faults.append((step, reason, f"{reason[0].upper() + reason[1:]}:\n" + "\n".join(f"  {line}" for line in (lines or said.strip().splitlines()[-10:])[:20])))
+
+    # ---- What has to be true
+
+    def build(self):
+        one = self.settings.build
+        if not one:
+            return True
+        # The same code is not built again, so nobody waits for the builds of others then.
+        code, built = try_git("rev-parse", *(f"HEAD:{name}" for name in one.inputs), at=WORK) if one.inputs else None, HOME / "built.txt"
+        code = code.stdout.strip() if code and code.returncode == 0 else None
+        if code and built.exists() and built.read_text("utf-8") == code:
+            return True
+        built.unlink(missing_ok=True)
+        with contextlib.closing(take_turn(WORK, "landing", self.settings, lambda line: say(f"  {line}"))):
+            good, said = self.run("build", one.run, one.minutes)
+        busy = next((line.strip() for line in said.splitlines() if one.later.search(line)), None) if one.later and not good else None
+        if busy:
+            raise Later(f"It cannot be built now: {busy[:300]}")
+        if good and code:
+            built.write_text(code, "utf-8")
+        if not good:
+            self.fault("build", "it does not build", said, one.show)
+        return good
+
+    def log_of(self, one, group):
+        return WORK / one.log.replace("{name}", group) if one.log else self.output(self.name_of(one, group))
+
+    def name_of(self, one, group):
+        return f"{one.name}: {group}" if one.groups else one.name
+
+    def group(self, one, group, chosen):
+        """Runs some tests, and returns whether that went well and the names it read: which failed, which ran, and which there are."""
+        def fill(part):
+            return part.replace("{tests}", one.join.join(chosen)).replace("{name}", group)
+        if one.log:
+            self.log_of(one, group).unlink(missing_ok=True)
+        good, said = self.run(self.name_of(one, group), fill(one.run) if isinstance(one.run, str) else [fill(part) for part in one.run], one.minutes)
+        whole = said
+        if one.log:
+            with contextlib.suppress(OSError):
+                whole += "\n" + self.log_of(one, group).read_text("utf-8-sig", "replace")
+        failed, listed, ran = ({name.strip() for name in each.findall(whole)} if each else set() for each in (one.failed, one.listed, one.ran))
+        if failed or not good:
+            self.fault("tests", "tests failed" if failed else one.fault or f"{one.name} failed", said, one.show)
+        return SimpleNamespace(good=good and not failed, failed=failed, listed=listed, ran=ran, all=last_number(one.all, whole))
+
+    def test(self, one):
+        """In its groups, side by side as far as the computer has room."""
+        groups = one.groups or {one.name: []}
+        beside = 1 if self.slow else min(len(groups), one.side_by_side or len(groups), int(memory()[0] // one.memory) if one.memory else len(groups))
+        if beside <= 1 and one.groups and one.alone:
+            groups = {"all": one.alone}
+        for group in groups:        # else the count begins with that of the landing before
+            self.log_of(one, group).unlink(missing_ok=True)
+        if one.done:
+            COUNTED.append(SimpleNamespace(files=[self.log_of(one, group) for group in groups], done=one.done, all=one.all))
+        with concurrent.futures.ThreadPoolExecutor(max(1, beside)) as pool:
+            answers = list(pool.map(lambda group: self.group(one, *group), groups.items()))
+        failed, listed, ran = (set().union(*(getattr(each, name) for each in answers)) for name in ("failed", "listed", "ran"))
+        if failed:
+            every = len(listed) or sum(each.all for each in answers)
+            words = f"{len(failed)} of {every} failed" if every else f"{len(failed)} failed"
+            with self.guard:
+                self.faults.insert(0, ("tests", words, f"{words}: {', '.join(sorted(failed)[:40])}"))
+        if not one.listed or not all(each.good for each in answers):
+            return
+        if not listed:
+            self.fault("tests", "no list of tests", "The tests do not say which there are, so nobody knows whether all ran.")
+        elif left := listed - ran:
+            if one.groups:
+                left -= self.group(one, "left-over", sorted(left)).ran
+            if left:
+                self.fault("tests", f"{len(left)} did not run", ", ".join(sorted(left)))
+
+
+def renew(checks, one):
+    """Writes generated files again and puts them into the last commit."""
+    named = ", ".join(one.files)
+    good, said = checks.run(f"write {named}", one.run, one.minutes)
+    # Also if only the line ends differ, as git calls the file changed until then.
+    if not good or try_git("add", "-A", "--", *pathspecs(one.files), at=WORK).returncode:
+        raise Out("build", "generated files fail", f"{named} could not be written again. Log: {checks.log}\n" + "\n".join(said.strip().splitlines()[-10:]))
+    if try_git("diff", "--cached", "--quiet", "HEAD", "--", *pathspecs(one.files), at=WORK).returncode:
+        git(*carefully(), "commit", "-q", "--amend", "--no-edit", at=WORK)
+        say(f"  written again: {named}")
+
+
+def pathspecs(files, kind="glob"):
+    return [f":({kind}){name}" for name in files]
+
+
+def known_good(mark):
+    file = HOME / "passed.txt"
+    return file.exists() and mark in file.read_text("utf-8").split()
+
+
+def content_for_tests(settings):
+    needs_none = fits(settings.no_build)
+    lines = [line for line in raw_git("ls-tree", "-r", "-z", "HEAD", at=WORK).split("\0") if line and not needs_none(line.split("\t", 1)[1])]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def check(tip, base, log):
+    """Returns the commit that has passed every check: the tip, with generated files as they have to be."""
+    step("build")
+    with timed("take the files"):
+        git(*carefully(), "checkout", "-q", "--force", "--detach", tip, at=WORK)
+        git("clean", "-fdq", at=WORK)
+    try:
+        settings = settings_of(tip)
+    except Wrong as problem:
+        raise Out("build", "the settings are wrong", str(problem)) from None
+    if not settings:
+        raise Out("build", "no settings", f"The project has no {FILE}, so nobody knows how to check it. To write one: {CALL} init")
+    checks = Checks(log, settings)
+    COUNTED.clear()
+    # Whatever the last commit is, it must not be one that main has already.
+    assert tip != base
+
+    def touched(one):
+        return not one.inputs or try_git("diff", "--quiet", base, "HEAD", "--", *one.inputs, *pathspecs(one.files), at=WORK).returncode
+
+    for one in settings.generated:
+        if not one.after_build and touched(one):
+            renew(checks, one)
+    if known_good(git("rev-parse", "HEAD^{tree}", at=WORK)):
+        return git("rev-parse", "HEAD", at=WORK)
+    with concurrent.futures.ThreadPoolExecutor(len(settings.test) + 1) as pool, timed("all checks"):
+        aside, due = [], [one for one in settings.test if one.always]
+        if not known_good(content_for_tests(settings)):
+            aside += [pool.submit(checks.test, one) for one in settings.test if one.early]
+            due = [one for one in due if not one.early]
+            if checks.build():
+                for one in settings.generated:
+                    if one.after_build and touched(one):
+                        renew(checks, one)
+                step("tests")
+                due = [one for one in settings.test if not one.early]
+        aside += [pool.submit(checks.test, one) for one in due if one.beside]
+        for one in due:
+            if not one.beside:
+                checks.test(one)
+        for each in aside:
+            each.result()
+    if checks.faults:
+        first = checks.faults[0]
+        raise Out(first[0], first[1], "\n".join(said for _, _, said in checks.faults) + f"\nThe whole log: {log}")
+    if changed := git("status", "--porcelain", at=WORK):
+        raise Out("tests", "checks change files", f"The checks themselves change files of the project, or write some that git does not ignore:\n{changed}")
+    with open(HOME / "passed.txt", "a", encoding="utf-8") as file:
+        file.write(f"{git('rev-parse', 'HEAD^{tree}', at=WORK)} {content_for_tests(settings)}\n")
+    return git("rev-parse", "HEAD", at=WORK)
+
+
+# ---------------------------------------------------------------- Moving main
+
+
+def main_is_here():
+    """Whether the main checkout has main checked out, as it should."""
+    return try_git("symbolic-ref", "-q", "HEAD", at=MAIN).stdout.strip() == REF
+
+
+def is_as_in(commit, name):
+    """Whether a file of the main checkout has the content of a commit, whatever its line ends."""
+    there = try_git("rev-parse", f"{commit}:{name}", at=COMMON)
+    if there.returncode:
+        return not (MAIN / name).exists()
+    return (MAIN / name).is_file() and try_git("hash-object", "--", name, at=MAIN).stdout.strip() == there.stdout.strip()
+
+
+def in_the_way(base, tip):
+    """Files of the main checkout that the landing would change and must not touch now, with the reason."""
+    if not main_is_here():
+        return []
+    changed = names("diff", "--name-only", "--no-renames", base, tip, at=COMMON)
+    there = set(names("ls-tree", "-r", "--name-only", base, at=COMMON))
+    status = {line[3:] for line in names("--no-optional-locks", "status", "--porcelain", "--no-renames", "--untracked-files=no", at=MAIN)}
+    problems = [f"{name} (changed and not committed)" for name in changed if name in status and not is_as_in(base, name)]
+    for name in changed:
+        file = MAIN / name
+        if name not in there:
+            if file.exists():
+                problems.append(f"{name} (a file there that is not in git)")
+        elif file.is_file():
+            try:
+                open(file, "r+b").close()
+            except OSError:
+                problems.append(f"{name} (open in another program)")
+    return problems
+
+
+def move_main(base, tip, entries):
+    """Returns whether main is the tip now. Everything about it is written down first, so that a crash can be tidied up."""
+    with Lock("state"):
+        if not all(still_waits(entry) for entry in entries) or git("rev-parse", REF, at=COMMON) != base:
+            say("  main moved or a branch was taken out meanwhile: once more")
+            return False
+        if problems := in_the_way(base, tip):
+            raise Later("In the main checkout stand in the way: " + ", ".join(problems[:5]))
+        write_json(HOME / "moving.json", {"base": base, "tip": tip, "entries": entries})
+        if main_is_here():
+            for _ in range(15):
+                moved = try_git("merge", "--ff-only", tip, at=MAIN)
+                if moved.returncode == 0 or git("rev-parse", REF, at=COMMON) != base:
+                    break
+                time.sleep(2)       # such as another git command there
+        elif f"branch {REF}" in git("worktree", "list", "--porcelain", at=COMMON).splitlines():
+            raise Later(f"{BRANCH} is not checked out in the main checkout, but in another worktree.")
+        else:
+            moved = try_git("update-ref", REF, tip, base, at=COMMON)
+        tidy_up()
+        if git("rev-parse", REF, at=COMMON) != tip:
+            raise Later(f"git did not move main: {moved.stderr.strip()[:500]}")
+        return True
+
+
+def tidy_up():
+    """After main was moved, or after a crash while it was."""
+    moving = read_json(HOME / "moving.json")
+    if not moving:
+        return
+    base, tip = moving["base"], moving["tip"]
+    for _ in range(30):     # a git command that outlived the queue
+        if not (COMMON / "index.lock").exists():
+            break
+        time.sleep(1)
+    if is_in(tip, REF):
+        for entry in moving["entries"]:
+            record_landing(entry, base)
+    elif main_is_here() and git("rev-parse", REF, at=COMMON) == base:
+        put_back(base, tip)
+    (HOME / "moving.json").unlink()
+
+
+def put_back(base, tip):
+    """If git stopped half way, files of the tip lie in the main checkout. Only these go back: nobody had changed them before."""
+    there = set(names("ls-tree", "-r", "--name-only", base, at=COMMON))
+    back = []
+    for name in names("diff", "--name-only", "--no-renames", base, tip, at=COMMON):
+        as_new = is_as_in(tip, name)        # written already, or deleted already
+        if as_new and name in there:
+            back.append(name)
+        elif as_new:
+            (MAIN / name).unlink()
+    for start in range(0, len(back), 50):
+        try_git("checkout", base, "--", *back[start:start + 50], at=MAIN)
+
+
+def record_landing(entry, base):
+    if any(old["branch"] == entry["branch"] and old["tip"] == entry["tip"] for old in landed_before()[:20]):
+        return
+    commits = raw_git("log", "--reverse", "--format=  %h %s", f"{entry['onto']}..{entry['tip']}", at=COMMON)
+    finish(entry, "landed", f"It is on {BRANCH} as:\n{commits}To go on with this branch: {CALL} follow", tip=entry["tip"], log=entry["log"])
+
+
+# ---------------------------------------------------------------- The queue
+
+
+def new_log(entry):
+    """A file for what the checks say. The oldest go."""
+    logs = sorted((HOME / "logs").glob("*.log"), key=lambda file: file.stat().st_mtime)
+    for old in logs[:-60]:
+        old.unlink(missing_ok=True)
+    return HOME / "logs" / f"{time.strftime('%m%d-%H%M%S')}-{entry['branch'].split('/')[-1]}.log"
+
+
+def land(entries):
+    """Brings them onto main together. If that is not good, in two halves, down to the one that is at fault."""
+    written = settings_of_main().written
+    base = tip = git("rev-parse", REF, at=COMMON)
+    ready = []
+    at_work(entries)
+    step("rebase")
+    for entry in entries:
+        try:
+            with timed(f"rebase {entry['branch']}"):
+                new = onto_main(entry, tip, written)
+            if new == tip:
+                if not ready:
+                    finish(entry, "landed", f"Everything in it was on {BRANCH} already.")
+                continue
+            if problems := in_the_way(tip, new):
+                raise Later("In the main checkout stand in the way: " + ", ".join(problems[:5]))
+        except Out as problem:
+            # With another one below it, it has its own turn in the next round.
+            if not ready:
+                finish(entry, "failed", str(problem), problem.step, problem.reason)
+            continue
+        except Later as problem:
+            hold(entry, str(problem))
+            continue
+        ready.append({**entry, "onto": tip, "tip": new})
+        tip = new
+    if not ready:
+        return
+    at_work(ready)
+    log, plain = new_log(ready[0]), [entry for entry in entries if any(entry["branch"] == each["branch"] for each in ready)]
+    for entry in ready:
+        entry["log"] = str(log)
+    say(f"checks {', '.join(entry['branch'] for entry in ready)} on {base[:10]}")
+    try:
+        ready[-1]["tip"] = tip = check(tip, base, log)
+        step("land")
+        move_main(base, tip, ready)
+    except Later as problem:
+        if len(ready) == 1 or NOW["steps"][-1]["name"] != "land":
+            for entry in plain:
+                hold(entry, str(problem))
+        else:       # a file in the way of one must not hold up the others
+            one_by_one(plain[:1], plain[1:])
+    except Out as problem:
+        if len(ready) == 1:
+            unsure = "" if known_good(git("rev-parse", f"{base}^{{tree}}", at=COMMON)) else \
+                f"\nThe {BRANCH} below it was never checked by the queue, so the fault may be there."
+            finish(ready[0], "failed", str(problem) + unsure, problem.step, problem.reason, log=str(log))
+            return
+        say("  not good together: in two halves")
+        one_by_one(plain[:len(plain) // 2], plain[len(plain) // 2:])
+
+
+def one_by_one(*parts):
+    for part in parts:
+        if part := [entry for entry in part if still_waits(entry)]:
+            land(part)
+
+
+def prepare():
+    (HOME / "no-hooks").mkdir(exist_ok=True)
+    if not (WORK / ".git").exists():
+        with timed("make the worktree of the queue"):
+            WORK.parent.mkdir(parents=True, exist_ok=True)
+            (HOME / "built.txt").unlink(missing_ok=True)
+            git(*carefully(), "worktree", "add", "--force", "--detach", WORK, REF, at=COMMON)
+    Path(git("rev-parse", "--absolute-git-dir", at=WORK), "index.lock").unlink(missing_ok=True)
+    # This one has no files, only an index, so it is made anew each time.
+    if (SKETCH / ".git").exists():
+        git("worktree", "remove", "--force", "--force", SKETCH, at=COMMON)
+    elif SKETCH.exists():
+        shutil.rmtree(SKETCH)
+    git(*carefully(), "worktree", "add", "--force", "--no-checkout", "--detach", SKETCH, REF, at=COMMON)
+    none = Path(git("rev-parse", "--absolute-git-dir", at=SKETCH), "info/sparse-checkout")
+    none.parent.mkdir(exist_ok=True)
+    none.write_text("/no-file-at-all\n", "utf-8")
+    git(*carefully(), "-c", "core.sparseCheckout=true", "read-tree", "-mu", "HEAD", at=SKETCH)
+
+
+def run():
+    """Works through the queue until nothing waits. A second one ends at once."""
+    turn, program = Lock("lock"), Path(__file__).read_bytes()
+    if not turn.take():
+        return 0
+    say("the queue starts")
+    NOW["alive"], end = time.time(), threading.Event()
+    at_rest()
+    threading.Thread(target=give_signs_of_life, args=(end,), daemon=True).start()
+    code = 0
+    try:
+        with Lock("state"):
+            tidy_up()
+        prepare()
+        while True:
+            with Lock("state"):
+                entries = waiting()
+                if not entries or Path(__file__).read_bytes() != program:
+                    # Inside the lock, so whoever hands in now sees that nobody is at work.
+                    with SHOWN:
+                        end.set()
+                        NOW.clear()
+                        (HOME / "now.json").unlink(missing_ok=True)
+                        write_status()
+                    say("the queue ends")
+                    turn.release()
+                    break
+            due = [entry for entry in entries if entry.get("again", 0) <= time.time()]
+            if due:
+                land(due[:settings_of_main().at_once])
+                at_rest()
+            else:
+                time.sleep(2)
+    except Exception:
+        say(traceback.format_exc())
+        for entry in waiting():
+            if entry.get("again", 0) <= time.time():
+                hold(entry, f"The queue itself failed: {traceback.format_exc().strip().splitlines()[-1][:300]} See {HOME / 'runner.log'}")
+        end.set()
+        turn.release()
+        code = 1
+    if code == 0:
+        start_queue()       # the newer program, if a landing has changed this one
+    return code
+
+
+def start_queue():
+    """In the background, if something is due and nobody is at work. With the program of main, whoever calls."""
+    due = [entry for entry in waiting() if entry.get("again", 0) <= time.time()]
+    turn = Lock("lock")
+    if not due or not turn.take():
+        return
+    turn.release()
+    command = [sys.executable, str(PROGRAM), "run"]
+    options = {"cwd": COMMON, "env": clean_environment(), "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if not WINDOWS:
+        subprocess.Popen(command, start_new_session=True, **options)
+    else:
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        try:        # so that it outlives the terminal of the worker, where that is allowed
+            subprocess.Popen(command, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+        except OSError:
+            subprocess.Popen(command, creationflags=flags, **options)
+    for _ in range(100):        # until it is at work, or was already done
+        time.sleep(0.1)
+        if not turn.take():
+            return
+        turn.release()
+        if not waiting():
+            return
+
+
+# ---------------------------------------------------------------- How it looks
+
+WIDE = 80
+
+
+def colors():
+    """Green, red, yellow and plain, where the terminal shows them."""
+    if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+        return [lambda text: text] * 3
+    if WINDOWS:
+        output, mode = ctypes.windll.kernel32.GetStdHandle(-11), ctypes.c_uint32()
+        if not ctypes.windll.kernel32.GetConsoleMode(output, ctypes.byref(mode)) or not ctypes.windll.kernel32.SetConsoleMode(output, mode.value | 4):
+            return [lambda text: text] * 3
+    return [lambda text, code=code: f"\033[{code}m{text}\033[0m" for code in (32, 31, 33)]
+
+
+def fit(text, width):
+    """A column: always with a gap to the next one. How many commits there are besides is never cut off."""
+    text = text.encode("ascii", "replace").decode()
+    if len(text) >= width and (more := re.search(r" \+\d+ more$", text)):
+        return fit(text[:more.start()], width - len(more[0])).rstrip() + more[0] + " "
+    return (text if len(text) < width else text[:width - 3] + "..").ljust(width)
+
+
+def short(branch):
+    return branch.split("/", 1)[-1]
+
+
+def ago(when):
+    minutes = max(0, int((time.time() - when) / 60))
+    return f"{minutes} min ago" if minutes < 100 else f"{minutes // 60} h ago" if minutes < 2880 else f"{minutes // 1440} days ago"
+
+
+def clock(seconds):
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02}"
+
+
+def is_stopped(status):
+    """Something is to be done, and whoever does it gives no sign of life."""
+    return bool(status["now"] or status["waiting"]) and time.time() - (status["alive"] or 0) > ALIVE
+
+
+def builds():
+    """Who builds and who waits to, without the build of a landing, which is shown as a step of it."""
+    return [each for each in tickets(ticket_folder(settings_of_main())) if each.kind != "landing"]
+
+
+def picture_of_builds(building, lack):
+    """Apart from the landings: these are workers who build their own unfinished work. Nothing if nobody does."""
+    if not building:
+        return []
+    yellow = colors()[2]
+    lines = ["", "BUILDS   Workers building their own unfinished work. These are not landings."]
+    if lack and any(each.builds for each in building):
+        lines.append(" " * 9 + yellow(f"Slow at the moment: {lack}."))
+    for one in building:
+        if one.builds:
+            waited = int((one.began - one.asked) / 60) if one.began else 0
+            since = "building" + (f" for {clock(time.time() - one.began)}" if one.began else "") + (f", waited {waited} min before" if waited else "")
+            lines.append(" " * 9 + yellow("now  ") + fit(name_of_build(one), 25) + since)
+    for number, one in enumerate((each for each in building if not each.builds), 1):
+        small = ", small: may go first" if one.kind == "small" else ""
+        lines.append(" " * 9 + f"{number:<5}" + fit(name_of_build(one), 25) + f"waiting for {clock(time.time() - one.asked)}{small}")
+    return lines
+
+
+def name_of_build(one):
+    return "main checkout" if one.main else re.split(r"[\\/]", one.root)[-1]
+
+
+def how_many(building):
+    now = sum(each.builds for each in building)
+    return ", ".join([f"{now} building"] * bool(now) + [f"{len(building) - now} waiting to build"] * (len(building) > now))
+
+
+def picture(status, building=(), lack=None):
+    """The lines that status prints, made from nothing but status.json and the tickets of the builds."""
+    green, red, yellow = colors()
+    left = status["not_uploaded"]
+    uploaded = "never uploaded" if left is None else f"{len(left)} not uploaded" if left else "all uploaded"
+    now, stopped = status["now"], is_stopped(status)
+    if stopped:
+        lines = [red(f"OUROBOROS IS STOPPED. Start it again: {CALL} start"), f"{BRANCH} {status['main']}, {uploaded}"]
+    else:
+        lines = ["OUROBOROS" + f"{BRANCH} {status['main']}, {uploaded}".rjust(WIDE - 9)]
+    if not now and not status["waiting"]:
+        rest = how_many(building) if building else f"{BRANCH[0].upper() + BRANCH[1:]} is {status['main']}, {uploaded}"
+        lines += ["", f"Nothing to swallow. {rest}."]
+    if now:
+        lines.append("")
+        for number, entry in enumerate(now["branches"]):
+            lines.append(yellow("NOW      " if number == 0 else " " * 9) + fit(short(entry["branch"]), 25) + fit(entry["title"], WIDE - 34).rstrip())
+        reached, parts = [each["name"] for each in now["steps"]], []
+        for name in STEPS:
+            if name == reached[-1]:
+                tests = f" {now['tests']['done']}/{now['tests']['all']}" if now["tests"] and name == "tests" else ""
+                parts.append((name.upper() + tests, yellow))
+            else:
+                parts.append((name + (" ok" if name in reached else ""), str))
+        plain = " > ".join(text for text, _ in parts)
+        took = clock(time.time() - now["began"]) + (f" of about {max(1, round(status['usual_seconds'] / 60))} min" if status["usual_seconds"] else "")
+        lines.append(" " * 9 + " > ".join(paint(text) for text, paint in parts) + took.rjust(max(len(took) + 1, WIDE - 9 - len(plain))))
+    if status["waiting"]:
+        lines.append("")
+        for number, entry in enumerate(status["waiting"], 1):
+            lines.append(("WAITING" if number == 1 else "").ljust(9) + f"{number:<3}" + fit(short(entry["branch"]), 22) + fit(entry["title"], WIDE - 34).rstrip())
+            if entry["held"]:
+                again = time.strftime("%H:%M", time.localtime(entry["again"]))
+                lines += textwrap.wrap(fit(f"tried again at {again}: {entry['held']}", 400).rstrip(), WIDE, initial_indent=" " * 12, subsequent_indent=" " * 12)
+    lines += picture_of_builds(building, lack)
+    for number, old in enumerate(status["results"][:8]):
+        if number == 0:
+            lines.append("")
+        good = old["state"] == "landed"
+        end = f"{(old['tip'] or old['commit'])[:7]} {old['title']}" if good else f"{old['step']}: {old['reason']}" if old["state"] == "failed" else ""
+        state = {"landed": "landed", "failed": "FAILED"}.get(old["state"], "out")
+        paint = {"landed": green, "failed": red}.get(old["state"], str)
+        lines.append(("LATELY" if number == 0 else "").ljust(9) + paint(state.ljust(8)) + ago(old["ended"]).ljust(13) + fit(short(old["branch"]), 22) + fit(end, WIDE - 52).rstrip())
+        if old["state"] == "failed" and old["log"]:
+            # Never cut, as somebody has to open it.
+            lines.append(" " * 29 + f"log: {old['log']}" if len(old["log"]) <= WIDE - 34 else " " * 9 + old["log"])
+    return lines
+
+
+# ---------------------------------------------------------------- Commands
+
+
+def this_branch(given):
+    branch = given or try_git("symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+    if not branch:
+        sys.exit("No branch is checked out here: name one.")
+    return branch
+
+
+def guess_title(commit):
+    """The first commit that does more than docs, tests and generated files, and how many there are besides."""
+    main = git("rev-parse", REF, at=COMMON)
+    commits = git("rev-list", "--reverse", "--no-merges", f"{start_of(commit, main)}..{commit}", "--not", main, at=COMMON).splitlines()
+    settings = settings_of_main()
+    beside = fits([*settings.no_title, *settings.no_build, *settings.written])
+    says = [each for each in commits if any(not beside(name) for name in names("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", each, at=COMMON))]
+    title = git("log", "-1", "--format=%s", (says or commits or [commit])[0], at=COMMON)
+    return title + (f" +{len(commits) - 1} more" if len(commits) > 1 else "")
+
+
+def hand_in(branch, then_wait, title=None):
+    if branch == BRANCH or try_git("rev-parse", "-q", "--verify", f"refs/heads/{branch}").returncode:
+        sys.exit(f"{branch} is no branch that can be handed in.")
+    if not try_git("cat-file", "-e", f"{REF}:{FILE}").returncode == 0 and try_git("cat-file", "-e", f"refs/heads/{branch}:{FILE}").returncode:
+        sys.exit(f"Neither {BRANCH} nor {branch} has a settings file. To write one: {CALL} init")
+    commit, folder = git("rev-parse", f"refs/heads/{branch}"), None
+    for block in git("worktree", "list", "--porcelain").split("\n\n"):
+        if f"branch refs/heads/{branch}" in block.splitlines():
+            folder = block.splitlines()[0].removeprefix("worktree ")
+    if folder and (changed := git("--no-optional-locks", "status", "--porcelain", at=folder)):
+        if any(not line.startswith("??") for line in changed.splitlines()):
+            sys.exit(f"Not handed in: there are changes in {folder} that are not committed.\n{changed[:1000]}")
+        print(f"These files are not in git and do not land:\n{changed[:1000]}")
+    with Lock("state"):
+        old = read_json(waiting_file(branch))
+        # A title that was given stays if the branch is handed in once more before it lands.
+        title = " ".join((title or "").split()) or (old or {}).get("given")
+        write_json(waiting_file(branch), {"branch": branch, "title": title or guess_title(commit), "given": title, "worker": Path(folder).name if folder else None,
+                                          "commit": commit, "at": old["at"] if old else time.time()})
+        before = [entry["branch"] for entry in waiting()].index(branch)
+        write_status()
+    start_queue()
+    print(f"Handed in to Ouroboros, the landing queue: {branch} at {git('log', '-1', '--format=%h %s', commit)}\n"
+          f"It is shown as: {read_title(branch) or title}\n{before} before it. You are free to go on. How it ends: {CALL} wait {branch}")
+    return wait(branch) if then_wait else 0
+
+
+def read_title(branch):
+    return (read_json(waiting_file(branch)) or {}).get("title")
+
+
+def wait(branch):
+    told = None
+    while waiting_file(branch).exists():
+        entry = read_json(waiting_file(branch))
+        if entry and entry.get("held") and entry["held"] != told:
+            told = entry["held"]
+            print(f"It waits, and is tried again by itself: {told}", flush=True)
+        start_queue()
+        time.sleep(1)
+    result = next((old for old in history() if old["branch"] == branch), None)
+    if not result:
+        print(f"{branch} was never handed in.")
+        return 1
+    print(f"{branch}: {result['state']}{' at ' + result['step'] if result['step'] else ''}. {result['text']}")
+    return 0 if result["state"] == "landed" else 1
+
+
+def take_out(branch):
+    with Lock("state"):
+        entry = read_json(waiting_file(branch))
+        if not entry:
+            print(f"{branch} does not wait.")
+            return 1
+        finish(entry, "taken out", "By hand.")
+    print(f"{branch} is out of the queue.")
+    return 0
+
+
+def follow():
+    head = git("rev-parse", "HEAD")
+    done = next((old for old in landed_before() if is_in(old["commit"], head) and not is_in(old["tip"], head)), None)
+    arguments = ["--onto", BRANCH, done["commit"]] if done else [BRANCH]
+    print(f"git rebase {' '.join(arguments)}", flush=True)
+    return subprocess.run(["git", "rebase", *arguments]).returncode
+
+
+def show(as_json):
+    write_status()      # main may have moved or been uploaded since
+    status = read_json(HOME / "status.json")
+    building = [] if as_json else builds()
+    print(json.dumps(status, indent=1) if as_json else "\n".join(picture(status, building, shortage() if building else None)))
+    return 0
+
+
+def not_uploaded():
+    left = try_git("log", "--reverse", "--format=%H %h %s", f"refs/remotes/origin/{BRANCH}..{REF}")
+    if left.returncode:
+        sys.exit("Nothing was ever uploaded from here.")
+    ends = {old["tip"]: old["branch"] for old in landed_before()}
+    lines = left.stdout.splitlines()
+    for line in lines:
+        full, rest = line.split(" ", 1)
+        print(rest + (f"   [{ends[full]}]" if full in ends else ""))
+    print(f"{len(lines)} commits on {BRANCH} are not uploaded.")
+    return 0
+
+
+def start():
+    for entry in waiting():
+        if entry.get("again"):
+            write_json(waiting_file(entry["branch"]), {**entry, "again": 0})
+    start_queue()
+    return show(False)
+
+
+def init():
+    file = checkout_here() / FILE
+    if file.exists():
+        sys.exit(f"{file} is there already.")
+    file.write_text(START_OF_SETTINGS.format(main=BRANCH), "utf-8", newline="\n")
+    print(f"Written: {file}\nSay in it how to build and test, commit it, and hand the branch in: {CALL} hand-in")
+    return 0
+
+
+def show_settings():
+    found = settings_here()
+
+    def plain(value):
+        if isinstance(value, SimpleNamespace):
+            return {name: plain(each) for name, each in vars(value).items() if each not in (None, [], {}) and name != "written"}
+        if isinstance(value, dict):
+            return {name: plain(each) for name, each in value.items()}
+        return [plain(each) for each in value] if isinstance(value, list) else getattr(value, "pattern", value)
+    print(json.dumps({**plain(found), "main": BRANCH}, indent=1))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["hand-in", "status", "take-out", "wait", "follow", "not-uploaded", "start", "run", "build", "init", "settings"])
+    parser.add_argument("branch", nargs="?")
+    parser.add_argument("--wait", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--title", help="for hand-in: one plain sentence about what it brings")
+    parser.add_argument("--small", action="store_true", help="for build: only a few files, so it may go before big ones")
+    parser.add_argument("--version", action="version", version=VERSION)
+    said = sys.argv[1:]
+    cut = said.index("--") if "--" in said else len(said)
+    chosen, words = parser.parse_args(said[:cut]), said[cut + 1:]
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    find_places()
+    try:
+        if chosen.command == "hand-in":
+            return hand_in(this_branch(chosen.branch), chosen.wait, chosen.title)
+        if chosen.command in ("wait", "take-out"):
+            return {"wait": wait, "take-out": take_out}[chosen.command](this_branch(chosen.branch))
+        if chosen.command == "status":
+            return show(chosen.json)
+        if chosen.command == "build":
+            return build(chosen.small, words)
+        return {"follow": follow, "not-uploaded": not_uploaded, "start": start, "run": run, "init": init, "settings": show_settings}[chosen.command]()
+    except Wrong as problem:
+        sys.exit(str(problem))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
