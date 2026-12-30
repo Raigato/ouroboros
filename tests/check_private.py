@@ -70,7 +70,7 @@ def search(where, content, patterns, found):
     for text in texts_in(content):
         for what, pattern in patterns:
             for hit in pattern.finditer(text):
-                if hit[0].lower() not in ALLOWED:
+                if hit[0].lower() not in ALLOWED and not hit[0].lower().endswith("@users.noreply.github.com"):
                     found.add((where, text.count("\n", 0, hit.start()) + 1, what))
 
 
