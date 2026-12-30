@@ -227,6 +227,8 @@ if os.name == 'nt':
     windows, mine, there = ctypes.WinDLL('kernel32'), ctypes.c_size_t(), ctypes.c_size_t()
     windows.GetCurrentProcess.restype = ctypes.c_void_p
     windows.GetProcessAffinityMask(ctypes.c_void_p(windows.GetCurrentProcess()), ctypes.byref(mine), ctypes.byref(there))
+    windows.SetProcessAffinityMask(ctypes.c_void_p(windows.GetCurrentProcess()), there)     # as some programs do; it must not help
+    windows.GetProcessAffinityMask(ctypes.c_void_p(windows.GetCurrentProcess()), ctypes.byref(mine), ctypes.byref(there))
     print('THREADS', mine.value.bit_count(), there.value.bit_count())
 elif hasattr(os, 'sched_getaffinity'):
     print('THREADS', len(os.sched_getaffinity(0)), os.cpu_count())
@@ -252,6 +254,11 @@ def turn_for_a_program(p):
     if "THREADS" in said:
         some, there = map(int, said.split("THREADS")[1].split()[:2])
         assert there == 1 or some <= there / 2, said
+    itself = f"import os, subprocess, sys; subprocess.run([sys.executable, {str(p.main / p.program)!r}, 'limit', '--for', str(os.getpid())], check=True); subprocess.run([sys.executable, '-c', {COUNT!r}])"
+    said = subprocess.run([sys.executable, "-c", itself], cwd=p.main, env=p.environment, capture_output=True, text=True, **QUIET)
+    if "THREADS" in said.stdout:
+        some, there = map(int, said.stdout.split("THREADS")[1].split()[:2])
+        assert there == 1 or some <= there / 2, "a program that has asked for the limit itself: " + said.stdout + said.stderr
     code, said = p.queue("turn", "game", "--minutes", "0.05", "--", "python", "-c", "import time; time.sleep(60)")
     assert code == 1 and "Not done after" in said, said
     inner = [sys.executable, str(p.main / p.program), "turn", "game", "--", "python", "-c", "raise SystemExit(5)"]

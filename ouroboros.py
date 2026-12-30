@@ -10,6 +10,7 @@
     python ouroboros.py start                       go on after the queue was stopped. hand-in and wait do it too
     python ouroboros.py build [--small] [-- ...]    build this checkout when it is its turn, or run the command after --
     python ouroboros.py turn <name> -- ...          run a heavy program when it is its turn, such as a game: [turns.<name>] in the settings
+    python ouroboros.py limit --for <process id>    keep a program, and all that it starts from now on, to the [limit] of the settings
     python ouroboros.py init                        write the settings file ouroboros.toml, to be filled in
     python ouroboros.py settings [file]             whether ouroboros.toml is right, and what it says. Or another file, before it is in its place
 
@@ -578,20 +579,29 @@ def card():
     return None
 
 
-def leave_room(percent):
-    """From here on this program and all that it starts keep to so many percent of the processor. They get only some of its threads, always the
+def leave_room(percent, process=None):
+    """From here on this program, or another one that is named, and all that they start keep to so many percent of the processor. They get only some of its threads, always the
     same ones: so all who keep to it do so together, however many they are, and the others are free for whoever sits at the computer."""
     if percent >= 100:
         return
     if WINDOWS:
+        # A job, not only the setting of the process: some programs give themselves all threads again, and out of a job they cannot.
+        # It lasts as long as a program is in it. What a program under it starts can no longer leave the other jobs that this one is in, and
+        # ends with them: whoever starts something that has to outlive it names that one instead of itself.
         windows = ctypes.WinDLL("kernel32", use_last_error=True)
-        windows.GetCurrentProcess.restype = ctypes.c_void_p
-        me, mine, there = ctypes.c_void_p(windows.GetCurrentProcess()), ctypes.c_size_t(), ctypes.c_size_t()
-        if windows.GetProcessAffinityMask(me, ctypes.byref(mine), ctypes.byref(there)) and (rest := mine.value & sum(1 << each for each in shared_threads(there.value.bit_count(), percent))):
-            windows.SetProcessAffinityMask(me, ctypes.c_size_t(rest))
+        for name in ("GetCurrentProcess", "OpenProcess", "CreateJobObjectW"):
+            getattr(windows, name).restype = ctypes.c_void_p
+        who = ctypes.c_void_p(windows.OpenProcess(0x501, False, process) if process else windows.GetCurrentProcess())
+        mine, there = ctypes.c_size_t(), ctypes.c_size_t()
+        if windows.GetProcessAffinityMask(who, ctypes.byref(mine), ctypes.byref(there)) and (rest := mine.value & sum(1 << each for each in shared_threads(there.value.bit_count(), percent))):
+            limits = (ctypes.c_uint64 * 8)()        # JOBOBJECT_BASIC_LIMIT_INFORMATION
+            limits[2], limits[6] = 0x10, rest       # its LimitFlags: JOB_OBJECT_LIMIT_AFFINITY, and its Affinity
+            job = ctypes.c_void_p(windows.CreateJobObjectW(None, None))
+            windows.SetInformationJobObject(job, 2, limits, ctypes.sizeof(limits))
+            windows.AssignProcessToJobObject(job, who)
     elif hasattr(os, "sched_setaffinity"):
-        if rest := os.sched_getaffinity(0) & shared_threads(os.cpu_count() or 1, percent):
-            os.sched_setaffinity(0, rest)
+        if rest := os.sched_getaffinity(process or 0) & shared_threads(os.cpu_count() or 1, percent):
+            os.sched_setaffinity(process or 0, rest)
 
 
 def shared_threads(count, percent):
@@ -1909,13 +1919,13 @@ def show_settings(file):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["hand-in", "status", "take-out", "wait", "follow", "not-uploaded", "start", "run", "build", "turn", "init", "settings"])
+    parser.add_argument("command", choices=["hand-in", "status", "take-out", "wait", "follow", "not-uploaded", "start", "run", "build", "turn", "limit", "init", "settings"])
     parser.add_argument("branch", nargs="?")
     parser.add_argument("--wait", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--title", help="for hand-in: one plain sentence about what it brings")
     parser.add_argument("--small", action="store_true", help="for build: only a few files, so it may go before big ones")
-    parser.add_argument("--for", dest="asker", type=int, metavar="PID", help="for build and turn: the program that asks. Nobody waits for a turn any more once it has ended")
+    parser.add_argument("--for", dest="asker", type=int, metavar="PID", help="for limit: which program. For build and turn: the program that asks. Nobody waits for a turn any more once it has ended")
     parser.add_argument("--hold", action="store_true", help="for turn: in place of a command. It says TURN, and the turn lasts until its input ends, or the process whose id is written to it")
     parser.add_argument("--as", dest="who", help="for turn: who it is for, if not this checkout. Each has one turn at a time")
     parser.add_argument("--card-gb", type=float, help="for turn: how much memory of the graphics card it needs")
@@ -1937,6 +1947,8 @@ def main():
             return show_settings(chosen.branch)
         if chosen.command == "build":
             return build(chosen.small, chosen.asker, words)
+        if chosen.command == "limit":
+            return leave_room(settings_here().limit.processor, chosen.asker or sys.exit("limit needs --for and a process id."))
         if chosen.command == "turn":
             return turn(chosen.branch or "", words, chosen.hold, chosen.asker, chosen.who, chosen.card_gb, chosen.minutes)
         return {"follow": follow, "not-uploaded": not_uploaded, "start": start, "run": run, "init": init}[chosen.command]()

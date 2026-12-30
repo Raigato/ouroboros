@@ -100,7 +100,7 @@ So that the computer stays usable while others work on it.
 | `processor` | 100 | how many percent of the processor all landings, builds and turns may use together. They get only so many of its threads, always the same ones, and so does all they start. A build of the main checkout is free of it. Not on macOS |
 | `card_memory` | 90 | the next turn begins only while the memory of the graphics card is not fuller than that, with what the program needs. For NVIDIA cards; others are not looked at |
 
-A script that starts heavy programs without the queue has to keep to the limit itself.
+A script that starts heavy programs without the queue can put itself under the limit with `python ouroboros.py limit --for <its process id>`, before it starts them.
 
 ## `[turns.<name>]`
 
