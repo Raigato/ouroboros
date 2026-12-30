@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "ouroboros",
   "name": "Ouroboros",
-  "version": "0.3.0",
-  "description": "Shows the landing queue of a project: what lands now, what waits, how the last branches ended, and which workers build. It only reads.",
+  "version": "0.4.0",
+  "description": "Shows the landing queue of a project: what lands now, what waits, how the last branches ended, and which workers build. A click on a worker opens it.",
   "icon": "icon.png",
   "engines": {
     "orca": ">=1.4.327"
@@ -47,6 +47,12 @@
     },
     {
       "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:write"
     }
   ]
 }

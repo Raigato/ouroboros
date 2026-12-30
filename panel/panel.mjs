@@ -20,16 +20,47 @@ let state = null
 let all = false
 const drawn = {}
 
-/** Leaves a part alone that has not changed, so that a selection or the focus in it stays. */
+const tick = (text) => `<span class="tick">${text}</span>`
+
+/** Leaves a part alone that has not changed, so that a selection, the focus or a tooltip in it stays. Of one where only clocks go on, it
+ *  changes nothing but their text. */
 function draw(id, html) {
-  if (drawn[id] === html) return
-  drawn[id] = html
+  const texts = []
+  const still = html.replace(/(<span class="tick">)([^<]*)/g, (_, before, text) => {
+    texts.push(text)
+    return before
+  })
+  if (drawn[id] === still) {
+    at(id).querySelectorAll('.tick').forEach((each, number) => {
+      if (each.textContent !== texts[number]) each.textContent = texts[number]
+    })
+    return
+  }
+  drawn[id] = still
   const focused = at(id).contains(document.activeElement) ? document.activeElement.id : null
   at(id).innerHTML = html
   if (focused) at(focused)?.focus()
 }
 
-const branchLine = (each) => `<p class="quiet" title="${safe(each.branch)}">${safe(short(each.branch))}</p>`
+/** Who of Orca works in this folder, or undefined. */
+const workerOf = (name) => (name && Object.hasOwn(state.workers ?? {}, name) ? state.workers[name] : undefined)
+
+/** A text that opens the worker. Its button reaches over the whole entry, so a click anywhere on it counts. */
+function opener(where, name, text, more = '') {
+  const { title } = workerOf(name)
+  const hint = [title, more, `Open this worker (${name})`].filter(Boolean).join('\n')
+  return `<button class="open" id="open-${where}-${safe(name)}" data-open="${safe(name)}" title="${safe(hint)}"><span class="one">${safe(text)}</span></button>`
+}
+
+/** Whose landing it is: the task of the worker if told, and the short name of the branch. */
+function branchLine(each, where, told = true) {
+  const name = `<p class="quiet small" title="${safe(each.branch)}">${safe(short(each.branch))}</p>`
+  const worker = workerOf(each.worker)
+  if (!worker) return `<p class="quiet" title="${safe(each.branch)}">${safe(short(each.branch))}</p>`
+  if (told && worker.title) return opener(where, each.worker, worker.title, each.title) + name
+  return `<div class="quiet">${opener(where, each.worker, short(each.branch), each.title)}</div>`
+}
+const opens = (name) => (workerOf(name) ? ' opens' : '')
 
 /** Which project is shown. With a single one there is nothing to choose. */
 function picker({ projects = [], project }) {
@@ -68,24 +99,30 @@ function now({ landing, state: how }) {
   const steps = landing.steps.map(({ name, state: is }) =>
     `<li class="${is === 'not needed' ? 'skipped' : is === 'to come' ? '' : is}"${is === 'now' ? ' aria-current="step"' : ''} title="${upper(name)}: ${is}">${upper(name)}${sign[is]}</li>`)
   return `<h2>${how === 'stopped' ? 'Was landing' : 'Now'}</h2><ul>${landing.branches
-    .map((each) => `<li class="item ${how === 'stopped' ? 'held' : 'now'}"><p class="title">${safe(each.title)}</p>${branchLine(each)}</li>`).join('')}</ul>
+    .map((each) => `<li class="item ${how === 'stopped' ? 'held' : 'now'}${opens(each.worker)}"><p class="title">${safe(each.title)}</p>${branchLine(each, 'now')}</li>`).join('')}</ul>
 <ol class="steps">${steps.join('')}</ol><div class="times number"><span>${
-    landing.tests ? `${landing.tests.done} of ${landing.tests.all} tests` : ''}</span><span>${landing.took}${landing.usual ? `, usually ${landing.usual}` : ''}</span></div>`
+    landing.tests ? `${landing.tests.done} of ${landing.tests.all} tests` : ''}</span><span>${tick(landing.took)}${landing.usual ? `, usually ${landing.usual}` : ''}</span></div>`
 }
 
 function waiting(view) {
   if (!view.waiting.length) return ''
-  return `<h2>Waiting</h2><ol class="rows">${view.waiting.map((each, number) => `<li class="item${each.held ? ' held' : ''}"><span class="quiet number">${number + 1}</span><div>
-<p class="title cut" title="${safe(each.title)}">${safe(each.title)}</p>${branchLine(each)}${
+  return `<h2>Waiting</h2><ol class="rows">${view.waiting.map((each, number) => `<li class="item${each.held ? ' held' : ''}${opens(each.worker)}"><span class="quiet number">${number + 1}</span><div>
+<p class="title cut" title="${safe(each.title)}">${safe(each.title)}</p>${branchLine(each, 'waiting')}${
     each.held ? `<p class="why">Held: ${safe(each.held)}${each.again ? `<br>Tried again ${each.again}` : ''}</p>` : ''}</div></li>`).join('')}</ol>`
 }
 
 function builds({ now, next, text, lack }) {
   if (!text) return ''
-  const row = (kind, name, since, more = '') => `<li class="item ${kind}"><div class="line"><span>${name}</span><span class="quiet number">${since}</span></div>${more ? `<p class="quiet">${more}</p>` : ''}</li>`
+  const row = (kind, place, { name, worker, since, waited, small }) => {
+    const title = workerOf(worker)?.title
+    const what = workerOf(worker) ? opener('build', worker, title ?? name) : `<span>${safe(name)}</span>`
+    const more = [title && safe(name), small && 'small', waited].filter(Boolean).join(', ')
+    return `<li class="item ${kind}${opens(worker)}"><div class="line tight">${place ? `<span class="quiet number">${place}</span>` : ''}${what}<span class="quiet number since">${tick(since)}</span></div>${
+      more ? `<p class="quiet small">${more}</p>` : ''}</li>`
+  }
   return `<h2>Builds</h2><p class="quiet">Workers building their own unfinished work. These are not landings.</p>${lack ? `<p class="why">Slow at the moment: ${safe(lack)}.</p>` : ''}${
-    now.length ? `<h3>Building</h3><ul>${now.map((each) => row('now', safe(each.name), each.since, each.waited)).join('')}</ul>` : ''}${
-    next.length ? `<h3>Waiting for a turn to build</h3><ol>${next.map((each, at) => row('', `<span class="quiet number">${at + 1}</span> ${safe(each.name)}`, `${each.small ? 'small, ' : ''}${each.since}`)).join('')}</ol>` : ''}`
+    now.length ? `<h3>Building</h3><ul>${now.map((each) => row('now', 0, each)).join('')}</ul>` : ''}${
+    next.length ? `<h3>Waiting for a turn to build</h3><ol>${next.map((each, at) => row('', at + 1, each)).join('')}</ol>` : ''}`
 }
 
 function lately(view) {
@@ -96,9 +133,11 @@ function lately(view) {
     const key = `log-${view.lately.indexOf(each)}`
     const failed = each.state === 'failed'
     const commit = (each.state === 'landed' ? each.tip || each.commit : each.commit)?.slice(0, 7)
-    return `<li class="item ${each.open ? 'failed' : each.state === 'landed' ? 'landed' : ''}"><div class="line"><span class="state ${each.open ? 'bad' : each.state === 'landed' ? 'landed' : 'quiet'}">${
-      failed && !each.open ? 'Failed, landed since' : upper(each.state)}</span><span class="quiet number">${each.ago}, ${safe(commit)}</span></div>
-<p class="cut" title="${safe(each.title)}">${safe(each.title)}</p>${branchLine(each)}${
+    return `<li class="item ${each.open ? 'failed' : each.state === 'landed' ? 'landed' : ''}${opens(each.worker)}"><div class="line"><span class="state ${each.open ? 'bad' : each.state === 'landed' ? 'landed' : 'quiet'}">${
+      failed && !each.open ? 'Failed, landed since' : upper(each.state)}</span><span class="quiet number">${tick(each.ago)}, ${safe(commit)}</span></div>
+<p class="cut" title="${safe(each.title)}">${safe(each.title)}</p>${
+      // Who it was matters while somebody has something to do. The titles of the others say enough.
+      branchLine(each, key, each.open)}${
       failed ? `<p class="reason${each.open ? ' bad' : ''}">${safe(upper(each.step || 'failed'))}: ${safe(each.reason)}</p>${
         each.log ? `<button id="${key}" data-branch="${safe(each.branch)}" data-ended="${each.ended}">Open log</button>` : ''}` : ''}</li>`
   })
@@ -122,6 +161,16 @@ function show() {
   draw('waiting', waiting(view))
   draw('builds', builds(building))
   draw('lately', lately(view))
+}
+
+async function openWorker(name) {
+  let said = ''
+  try {
+    await orca.plugin.request('worker.open', { name })
+  } catch (error) {
+    said = `${name} cannot be opened: ${error.message}`
+  }
+  at('said').textContent = said
 }
 
 let back = null
@@ -161,7 +210,8 @@ function closeLog() {
 document.addEventListener('click', (event) => {
   const button = event.target.closest('button')
   if (!button) return
-  if (button.id === 'back') closeLog()
+  if (button.dataset.open) openWorker(button.dataset.open)
+  else if (button.id === 'back') closeLog()
   else if (button.id === 'more') {
     all = true
     show()

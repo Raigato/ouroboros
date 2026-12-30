@@ -75,6 +75,20 @@ code, pre { font-family: var(--orca-font-mono, monospace); font-size: 12px; }
 .item.held { border-color: var(--held); }
 .why { margin-top: 3px; color: var(--wait); }
 
+/* An entry whose worker Orca knows opens it. The button of its text reaches over all of the entry; the other buttons lie above it. */
+.opens { position: relative; margin-right: -8px; padding-right: 22px; border-radius: 0 calc(var(--orca-radius, 8px) * 0.6) calc(var(--orca-radius, 8px) * 0.6) 0; }
+.opens::before { content: ''; position: absolute; right: 9px; top: 9px; width: 6px; height: 6px; border: solid var(--orca-muted-foreground); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
+.opens:hover { background: var(--orca-accent); }
+.opens:hover::before { border-color: var(--orca-foreground); }
+.opens:has(.open:focus-visible) { outline: 2px solid var(--orca-ring); outline-offset: 2px; }
+.open, .open:hover { display: block; min-width: 0; max-width: 100%; margin: 0; padding: 0; border: 0; background: none; text-align: left; }
+.open:focus-visible { outline: none; }
+.open::after { content: ''; position: absolute; inset: 0; cursor: pointer; }
+.opens button:not(.open) { position: relative; z-index: 1; }
+.one { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.small { font-size: 12px; }
+#said:not(:empty) { margin-top: 14px; }
+
 /* Now */
 .title { font-weight: 550; }
 .cut { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -98,6 +112,9 @@ h3 { font-size: 13px; font-weight: 550; margin: 10px 0 4px; }
 /* Waiting and lately */
 #waiting .rows > li { display: grid; grid-template-columns: 18px minmax(0, 1fr); }
 .line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+.tight { flex-wrap: nowrap; justify-content: flex-start; }
+.tight > :not(.number) { flex: 0 1 auto; min-width: 0; }
+.tight .since { flex: none; margin-left: auto; }
 .state { font-weight: 600; }
 .state.landed { color: var(--snake); }
 .reason { margin-top: 3px; white-space: pre-line; }

@@ -92,10 +92,10 @@ export function buildsOf(all, time, lack = null) {
   return {
     now: now.map((each) => {
       const waited = each.began ? Math.floor((each.began - each.asked) / 60) : 0
-      return { name: name(each), since: each.began ? `for ${clock(time - each.began)}` : '', waited: waited > 0 ? `waited ${waited} min before` : '' }
+      return { name: name(each), worker: each.main ? null : each.name, since: each.began ? `for ${clock(time - each.began)}` : '', waited: waited > 0 ? `waited ${waited} min before` : '' }
     }),
     lack: now.length ? lack : null,
-    next: next.map((each) => ({ name: name(each), since: clock(time - each.asked), small: each.kind === 'small' })),
+    next: next.map((each) => ({ name: name(each), worker: each.main ? null : each.name, since: clock(time - each.asked), small: each.kind === 'small' })),
     text: [now.length && `${now.length} building`, next.length && `${next.length} waiting to build`].filter(Boolean).join(', ')
   }
 }

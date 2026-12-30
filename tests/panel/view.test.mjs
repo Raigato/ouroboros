@@ -81,7 +81,7 @@ test('the builds: who builds since when, who waits, and nothing if nobody does',
   assert.deepEqual(view.now.map((each) => each.waited), ['waited 7 min before', '', ''])
   assert.equal(buildsOf([build('x', T, T)], T, 'memory is short').lack, 'memory is short')
   assert.equal(buildsOf([build('x', T, null)], T, 'memory is short').lack, null)
-  assert.deepEqual(view.next, [{ name: 'y', since: '0:30', small: true }])
+  assert.deepEqual(view.next, [{ name: 'y', worker: 'y', since: '0:30', small: true }])
   assert.equal(view.text, '3 building, 1 waiting to build')
   assert.equal(buildsOf([], T).text, '')
 })

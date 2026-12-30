@@ -165,3 +165,51 @@ test('reads who builds in this project, also from tickets without a kind, and te
   assert.ok(Date.now() - before < 2000, 'the watch told of it')
   assert.equal((await readdir(tickets)).length, 6)
 })
+
+/** Orca with a worker in each of these folders. */
+async function withWorkers(rows, agents, results = {}) {
+  await write(status({
+    waiting: [{ branch: 'me/lists', title: 'Lists open at once', worker: 'lists' }],
+    results: ['mails', 'twin', 'gone', 'far', 'else', 'sleeps'].map((name) => ({ branch: `me/${name}`, state: 'landed', ended: 5, worker: name }))
+  }))
+  const list = rows.map(([id, folder, more]) => ({ id, kind: 'worktree', name: id, project: 'game', projectId: 'id-game', path: folder, branch: id, hostId: 'local', ...more }))
+  worker = await mountWorker(main, { host: mockHost({ results: {
+    'project.list': () => ({ projects: [project('game')], truncated: false }), 'workspace.list': () => ({ workspaces: list, truncated: false }),
+    'agents.list': ({ workspaceId }) => ({ agents: agents[workspaceId] ?? [] }), 'terminal.focus': () => ({ focused: true }), 'workspace.open': () => ({ opened: true }), ...results
+  } }) })
+  return list
+}
+const agent = (terminalId, title, stateStartedAt = 1) => ({ terminalId, title: 'Claude', agent: 'claude', state: 'working', stateStartedAt, sessionId: null, task: title && { title } })
+const ROWS = [['1', 'C:\\w\\lists'], ['2', '/w/mails/'], ['3', '/w/twin'], ['4', '/v/twin'], ['5', '/w/far', { hostId: 'ssh:x' }], ['6', '/w/else', { projectId: 'id-other' }], ['7', '/w/sleeps'], ['8', '/w/unseen']]
+
+test('names the task of a worker that Orca knows, and nobody it is not sure of', async () => {
+  await withWorkers(ROWS, { 1: [agent('t0', null, 9), agent('t1', 'Old task', 1), agent('t2', ' Lists: fill while scrolling ', 5)], 2: [agent('t3', null)] })
+  const got = await worker.request('status.get')
+  assert.deepEqual(got.workers, { lists: { title: 'Lists: fill while scrolling' }, mails: { title: null }, sleeps: { title: null } })
+  assert.deepEqual(worker.host.callsOf('agents.list').map((each) => each.workspaceId).sort(), ['1', '2', '7'])
+  assert.deepEqual([worker.host.callsOf('terminal.focus'), worker.host.callsOf('workspace.open')], [[], []])
+})
+
+test('opens the terminal of a worker, else its workspace, and nothing that is not shown', async () => {
+  const list = await withWorkers(ROWS, { 1: [agent('t1', 'Lists')], 2: [agent('closed', 'Mails')] }, {
+    'terminal.focus': ({ terminalId }) => {
+      if (terminalId === 'closed') throw new Error('no such terminal')
+      return { focused: true }
+    } })
+  await worker.request('status.get')
+  await worker.request('worker.open', { name: 'lists' })
+  assert.deepEqual([worker.host.callsOf('terminal.focus'), worker.host.callsOf('workspace.open')], [[{ terminalId: 't1' }], []])
+  await worker.request('worker.open', { name: 'mails' })
+  await worker.request('worker.open', { name: 'sleeps' })
+  assert.deepEqual(worker.host.callsOf('workspace.open'), [{ workspaceId: '2' }, { workspaceId: '7' }])
+  for (const name of ['unseen', 'twin', 'far', 'else', '1', 'constructor']) await assert.rejects(() => worker.request('worker.open', { name }), /not there any more/)
+  list.shift()
+  await assert.rejects(() => worker.request('worker.open', { name: 'lists' }), /not there any more/)
+  assert.equal((await worker.request('status.get')).workers.lists, undefined)
+})
+
+test('without an answer of Orca about the workers the queue is shown all the same', async () => {
+  await withWorkers([], {}, { 'workspace.list': () => { throw new Error('not now') } })
+  const got = await worker.request('status.get')
+  assert.deepEqual([got.workers, got.problem, got.status.waiting.length], [{}, null, 1])
+})

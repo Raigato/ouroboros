@@ -39,16 +39,21 @@ const BUILDS = {
 STATES.builds = STATES.empty
 STATES.both = { ...STATES.working, now: { ...working, steps: [step('rebase', 81, 79), step('build', 79, null)], tests: null } }
 STATES.several = STATES.working
+const WORKERS = {
+  'faster-lists': { title: 'Lists: open at once and fill while scrolling (Catalog)' }, 'mail-texts': { title: 'Mails about orders say the day of arrival, in all four languages (Texts)' },
+  'winter-sale': { title: 'Winter sale: prices, banner and end date' }, 'search-hints': { title: 'Search: hints after three letters' }, 'order-forms': { title: null },
+  'night-colours': { title: 'Night colours for the shop and the mails (Design)' }, vouchers: { title: 'Vouchers: once for each order' }, 'saved-carts': { title: 'Carts stay after signing in' }, 'new-start-page': { title: 'Start page: calmer, newest first' }
+}
 const SEVERAL = [{ id: 'one', name: 'shop', bad: false }, { id: 'two', name: 'warehouse', bad: true }]
 const name = wanted.get('state')
 window.orca = {
   plugin: {
     on: () => ({ dispose() {} }),
-    request: async (what) => what === 'log.get'
+    request: async (what) => what === 'worker.open' ? { opened: true } : what === 'log.get'
       ? { path: failure.log, cut: true, text: 'ok      orders/two-parcels\nFAILED  orders/voucher-once\n  expected 41.00, got 36.00\nFAILED  orders/voucher-total\n  expected 120.40, got 117.60\n797 passed, 2 failed' }
       : name === 'none' ? { problem: 'no project', status: null, builds: [], projects: [], project: null }
       : name === 'choose' ? { problem: 'unchosen', status: null, builds: [], projects: SEVERAL, project: null }
-      : { problem: null, call: 'python ouroboros.py', projects: name === 'several' ? SEVERAL : SEVERAL.slice(0, 1), project: 'one', builds: BUILDS[name] ?? [], lack: name === 'builds' ? 'memory is short' : null, status: STATES[name === 'log' ? 'failed' : name] }
+      : { problem: null, call: 'python ouroboros.py', projects: name === 'several' ? SEVERAL : SEVERAL.slice(0, 1), project: 'one', builds: BUILDS[name] ?? [], workers: name === 'several' ? {} : WORKERS, lack: name === 'builds' ? 'memory is short' : null, status: STATES[name === 'log' ? 'failed' : name] }
   }
 }
 if (name === 'log') setTimeout(() => document.querySelector('button[data-branch]').click(), 300)

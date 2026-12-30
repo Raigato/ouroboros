@@ -5,10 +5,13 @@ import { stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { barOf, viewOf } from './view.mjs'
+import { workersOf } from './workers.mjs'
 import { queueFolder, readAbout, readBuilds, readLog, readReserved, readStatus } from './reader.mjs'
 
 /** Between two looks at the date of the file, for what the watches do not tell. */
 const LOOK = 5000
+/** Between two looks at who the workers are. */
+const LOOK_AT_WORKERS = 15000
 /** Between two looks at the list of projects, and at how the ones that are not chosen are doing. */
 const LOOK_AROUND = 60000
 
@@ -23,6 +26,9 @@ export default function activate(orca) {
   let about = { call: null, tickets: null }
   let builds = []
   let lack = null // what builds are short of
+  let workers = new Map() // by the name of their folder: workspace, terminal, and what their task is called
+  let met = 0
+  let asked = new Set()
   let clocks = null
   let date = null
   let watched = null // the folder of the queue that is watched
@@ -69,9 +75,10 @@ export default function activate(orca) {
     })
   }
 
-  /** What the panel gets. It never hears of the projects without a queue. */
+  /** What the panel gets. It never hears of the projects without a queue, nor of the ids of workspaces and terminals. */
   const shown = () => ({
-    ...state, call: about.call, builds, lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad }))
+    ...state, call: about.call, builds, lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad })),
+    workers: Object.fromEntries([...workers].map(([name, { title }]) => [name, { title }]))
   })
 
   /** The projects of this computer that have a queue. */
@@ -138,6 +145,19 @@ export default function activate(orca) {
     return mine
   }
 
+  /** Asks Orca who belongs to the entries that are shown. Without an answer they look as if they had no worker. */
+  async function meetWorkers() {
+    const { now, waiting = [], results = [] } = state.status ?? {}
+    const names = new Set([...(now?.branches ?? []), ...waiting, ...results].map((each) => each.worker).concat(builds.map((each) => !each.main && each.name)).filter(Boolean))
+    if (Date.now() - met < LOOK_AT_WORKERS && [...names].every((name) => asked.has(name))) return
+    met = Date.now()
+    asked = names
+    workers = chosen ? await workersOf(orca, chosen.id, names).catch((error) => {
+      orca.log(`workers: ${error.message}`)
+      return new Map()
+    }) : new Map()
+  }
+
   /** Memory or processor, by the same limits as the status command. */
   async function shortage() {
     const now = os.cpus().reduce((sum, { times }) => {
@@ -173,6 +193,7 @@ export default function activate(orca) {
       await readQueue()
       builds = await buildsHere()
       lack = await shortage()
+      await meetWorkers()
       if (ended) return
       const now = JSON.stringify(shown())
       if (now !== told) {
@@ -186,14 +207,32 @@ export default function activate(orca) {
 
   orca.panels.handle('status.get', async () => {
     around = 0
+    met = 0
     await look()
     return shown()
   })
   orca.panels.handle('project.choose', async ({ id }) => {
     if (!projects.some((each) => each.id === id)) throw new Error('This project is not in the list any more.')
     await orca.settings.set('project', id)
+    met = 0
     await look()
     return shown()
+  })
+  orca.panels.handle('worker.open', async ({ name }) => {
+    met = 0
+    await look() // They may have gone, or have another terminal by now.
+    const worker = workers.get(name)
+    if (!worker) throw new Error('This worker is not there any more.')
+    if (worker.terminal) {
+      try {
+        await orca.host.call('terminal.focus', { terminalId: worker.terminal })
+        return { opened: true }
+      } catch (error) {
+        orca.log(`terminal.focus: ${error.message}`) // It was closed just now.
+      }
+    }
+    await orca.host.call('workspace.open', { workspaceId: worker.workspace })
+    return { opened: true }
   })
   orca.panels.handle('log.get', async ({ branch, ended: when }) => {
     const result = state.status?.results.find((each) => each.branch === branch && each.ended === when)

@@ -93,7 +93,7 @@ Tell the person in a few lines what was set up, that the trial landed, and the t
 
 ## 6. The panel, if they use Orca
 
-Only if the command `orca` is there. Say that there is a panel for Orca that shows the queue, that it only reads, and ask whether they want it. It is not part of this skill but of the repository of Ouroboros, https://github.com/Raigato/ouroboros. After a clear yes: `orca plugin install Raigato/ouroboros`. Orca then lists what the plugin may do and prints a command that approves it. Show that list, and run the approving command only after a second yes. After a no, do nothing and do not ask again.
+Only if the command `orca` is there. Say that there is a panel for Orca that shows the queue and opens a worker by a click, and ask whether they want it. It is not part of this skill but of the repository of Ouroboros, https://github.com/Raigato/ouroboros. After a clear yes: `orca plugin install Raigato/ouroboros`. Orca then lists what the plugin may do and prints a command that approves it. Show that list, and run the approving command only after a second yes. After a no, do nothing and do not ask again.
 
 ## When something is wrong
 

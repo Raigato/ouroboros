@@ -82,11 +82,23 @@ A branch is checked with its own settings, so a branch may change them. Handing 
 
 ## The panel
 
-For Orca, an app for working with several coding agents: a panel in the right sidebar and an item in the status bar. It shows the queue of a project and only reads. This repository is the plugin:
+For Orca, an app for working with several coding agents: a panel in the right sidebar and an item in the status bar. It shows the queue of a project, with the task of each worker as the sidebar shows it. A click on a worker, or Enter, opens it. This repository is the plugin:
 
     orca plugin install Raigato/ouroboros
 
-Orca lists what the panel may do and asks for your yes. With several projects you choose one at the top of the panel. A project is in the list after its first hand-in.
+Orca lists what the panel may do and asks for your yes:
+
+| Right | What for |
+| --- | --- |
+| Run its own code (`trusted-worker`) | To read the files of the queue. It changes none of them |
+| The plugin's own settings (`settings:own`) | To remember which project you chose |
+| Read projects and workspaces (`workspace:read`) | To find the projects that have a queue, and the workspace of a worker |
+| Agent status (`agent:read`) | To show what the task of a worker is called, and to know its terminal |
+| Open workspaces and focus terminals (`workspace:write`) | To open the worker you click on, and only then |
+
+Orca has no smaller right for opening a workspace: `workspace:write` would also allow renaming, hiding projects and running commands of Orca. The panel does none of that. All it asks of Orca is in `panel/worker.mjs` and `panel/workers.mjs`.
+
+With several projects you choose one at the top of the panel. A project is in the list after its first hand-in.
 
 ## The skill
 
