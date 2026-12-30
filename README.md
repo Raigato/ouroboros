@@ -79,9 +79,9 @@ A branch is checked with its own settings, so a branch may change them. Handing 
 
 ## The panel
 
-For Orca, an app for working with several coding agents: a panel in the right sidebar and an item in the status bar. It shows the queue of a project and only reads. This repository is the plugin. After cloning it:
+For Orca, an app for working with several coding agents: a panel in the right sidebar and an item in the status bar. It shows the queue of a project and only reads. This repository is the plugin:
 
-    orca plugin install <folder of the clone>
+    orca plugin install Raigato/ouroboros
 
 Orca lists what the panel may do and asks for your yes. With several projects you choose one at the top of the panel. A project is in the list after its first hand-in.
 
