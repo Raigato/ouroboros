@@ -1,7 +1,7 @@
 // Which workspace of Orca belongs to a worker of the queue, and what its task is called. It only asks.
 
-/** By the name of the folder: the workspace, the terminal of its agent or null, and the title of its task or null. Two workspaces of the
- *  same name cannot be told apart, so neither is there. */
+/** By the name of the folder: the workspace, the terminal of its agent or null, and the title of its task or null. An agent in a chat of Orca
+ *  has a task but no terminal. Two workspaces of the same name cannot be told apart, so neither is there. */
 export async function workersOf(orca, project, names) {
   if (!names.size) return new Map()
   const { workspaces } = await orca.host.call('workspace.list')
@@ -13,9 +13,8 @@ export async function workersOf(orca, project, names) {
     if (same.length !== 1) return
     const { agents } = await orca.host.call('agents.list', { workspaceId: same[0].id }).catch(() => ({ agents: [] }))
     // The one with a task, and of several the one that has done something last.
-    const [agent] = agents.filter((each) => each.terminalId)
-      .sort((a, b) => Boolean(b.task?.title) - Boolean(a.task?.title) || b.stateStartedAt - a.stateStartedAt)
-    found.set(name, { workspace: same[0].id, terminal: agent?.terminalId ?? null, title: agent?.task?.title?.trim() || null })
+    const [agent] = [...agents].sort((a, b) => Boolean(b.task?.title) - Boolean(a.task?.title) || b.stateStartedAt - a.stateStartedAt)
+    found.set(name, { workspace: same[0].id, terminal: agent?.terminalId ?? null, title: agent?.task?.title?.trim() || null, agents: agents.length })
   }))
   return found
 }

@@ -93,8 +93,8 @@ Orca lists what the panel may do and asks for your yes:
 | Run its own code (`trusted-worker`) | To read the files of the queue. It changes none of them |
 | The plugin's own settings (`settings:own`) | To remember which project you chose |
 | Read projects and workspaces (`workspace:read`) | To find the projects that have a queue, and the workspace of a worker |
-| Agent status (`agent:read`) | To show what the task of a worker is called, and to know its terminal |
-| Open workspaces and focus terminals (`workspace:write`) | To open the worker you click on, and only then |
+| Agent status (`agent:read`) | To show what the task of a worker is called, and to know its terminal, if it has one |
+| Open workspaces and focus terminals (`workspace:write`) | To open the worker you click on, and only then: its terminal, or its workspace if it works in a chat |
 
 Orca has no smaller right for opening a workspace: `workspace:write` would also allow renaming, hiding projects and running commands of Orca. The panel does none of that. All it asks of Orca is in `panel/worker.mjs` and `panel/workers.mjs`.
 

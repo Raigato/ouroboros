@@ -113,6 +113,8 @@ h3 { font-size: 13px; font-weight: 550; margin: 10px 0 4px; }
 /* Waiting and lately */
 #waiting .rows > li { display: grid; grid-template-columns: 18px minmax(0, 1fr); }
 .line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+/* The times of those that open nothing stand below the others, which have an arrow behind them. */
+.item:not(.opens) > .tight { padding-right: 14px; }
 .tight { flex-wrap: nowrap; justify-content: flex-start; }
 .tight > :not(.number) { flex: 0 1 auto; min-width: 0; }
 .tight .since { flex: none; margin-left: auto; }

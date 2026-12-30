@@ -30,6 +30,7 @@ export default function activate(orca) {
   let workers = new Map() // by the name of their folder: workspace, terminal, and what their task is called
   let met = 0
   let asked = new Set()
+  let noted = ''
   let clocks = null
   let date = null
   let watched = null // the folder of the queue that is watched
@@ -170,6 +171,12 @@ export default function activate(orca) {
       orca.log(`workers: ${error.message}`)
       return new Map()
     }) : new Map()
+    // For orca plugin logs: what Orca knows of them, without saying what they do.
+    const all = [...workers.values()]
+    const note = `workers: ${names.size} names, ${all.length} with a workspace, ${all.filter((each) => each.agents).length} with an agent, ${
+      all.filter((each) => each.terminal).length} with a terminal, ${all.filter((each) => each.title).length} with a task`
+    if (note !== noted) orca.log(note)
+    noted = note
   }
 
   /** Memory or processor, by the same limits as the status command. */

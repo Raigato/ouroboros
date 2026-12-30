@@ -208,6 +208,15 @@ test('opens the terminal of a worker, else its workspace, and nothing that is no
   assert.equal((await worker.request('status.get')).workers.lists, undefined)
 })
 
+test('a worker in a chat has no terminal: its task is named, and its workspace is opened', async () => {
+  const chat = (title, at) => ({ ...agent(null, title, at), title: null })
+  await withWorkers(ROWS, { 1: [chat('Lists: fill while scrolling', 2), agent('t9', null, 8)], 2: [chat(null, 3)], 7: [chat('Sleeps', 1), agent('t7', 'Older', 0)] })
+  const got = await worker.request('status.get')
+  assert.deepEqual(got.workers, { lists: { title: 'Lists: fill while scrolling' }, mails: { title: null }, sleeps: { title: 'Sleeps' } })
+  for (const name of ['lists', 'mails', 'sleeps']) await worker.request('worker.open', { name })
+  assert.deepEqual([worker.host.callsOf('terminal.focus'), worker.host.callsOf('workspace.open').map((each) => each.workspaceId)], [[], ['1', '2', '7']])
+})
+
 test('without an answer of Orca about the workers the queue is shown all the same', async () => {
   await withWorkers([], {}, { 'workspace.list': () => { throw new Error('not now') } })
   const got = await worker.request('status.get')
