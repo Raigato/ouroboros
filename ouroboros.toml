@@ -1,0 +1,31 @@
+# Ouroboros lands its own branches with itself.
+main = "main"
+no_build = ["preview/", "docs/pictures/"]
+
+[[test]]
+name = "settings"
+run = ["python", "tests/check_settings.py"]
+show = "^FAILED"
+beside = true
+
+[[test]]
+name = "private things"
+run = ["python", "tests/check_private.py"]
+always = true
+beside = true
+
+[[test]]
+name = "panel"
+run = ["node", "--test", "tests/panel/*.test.mjs"]
+beside = true
+
+[[test]]
+name = "builds"
+run = ["python", "tests/check_builds.py"]
+show = "^FAILED"
+
+[[test]]
+name = "queue"
+run = ["python", "tests/check_queue.py"]
+minutes = 30
+show = "^FAILED|^AssertionError"
