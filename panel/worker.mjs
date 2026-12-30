@@ -1,0 +1,218 @@
+// Reads status.json of the chosen project and the tickets of the builds when they change, tells the open panel and keeps the status bar
+// item right.
+import { watch } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { barOf, viewOf } from './view.mjs'
+import { queueFolder, readAbout, readBuilds, readLog, readReserved, readStatus } from './reader.mjs'
+
+/** Between two looks at the date of the file, for what the watches do not tell. */
+const LOOK = 5000
+/** Between two looks at the list of projects, and at how the ones that are not chosen are doing. */
+const LOOK_AROUND = 60000
+
+let stop = () => {}
+
+export default function activate(orca) {
+  let projects = [] // with a queue: id, name, folder of the queue, and whether something is wrong there
+  let around = 0
+  let trouble = null
+  let chosen = null
+  let state = { problem: 'no project', status: null }
+  let about = { call: null, tickets: null }
+  let builds = []
+  let lack = null // what builds are short of
+  let clocks = null
+  let date = null
+  let watched = null // the folder of the queue that is watched
+  let watcher = null
+  let tickets = null // the folder of tickets that is watched
+  let ticketWatcher = null
+  let soon = null
+  let bar = ''
+  let ended = false
+
+  function listen(folder, isMine, gone) {
+    try {
+      const mine = watch(folder, { persistent: false }, (_, name) => {
+        if (name && !isMine(name)) return
+        clearTimeout(soon)
+        soon = setTimeout(look, 50)
+      })
+      mine.on('error', () => {
+        mine.close()
+        gone(mine)
+      })
+      return mine
+    } catch {
+      return null // The folder is not there yet: the next look tries again.
+    }
+  }
+
+  function follow(folder) {
+    if (folder !== watched || !watcher) {
+      if (folder !== watched) date = null
+      watcher?.close()
+      watched = folder
+      watcher = folder && listen(folder, (name) => name === 'status.json', (gone) => {
+        if (watcher === gone) watcher = null
+      })
+    }
+    if (about.tickets !== tickets) {
+      ticketWatcher?.close()
+      ticketWatcher = null
+      tickets = about.tickets
+    }
+    ticketWatcher ??= tickets && listen(tickets, () => true, (gone) => {
+      if (ticketWatcher === gone) ticketWatcher = null
+    })
+  }
+
+  /** What the panel gets. It never hears of the projects without a queue. */
+  const shown = () => ({
+    ...state, call: about.call, builds, lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad }))
+  })
+
+  /** The projects of this computer that have a queue. */
+  async function lookAround() {
+    around = Date.now()
+    let listed
+    try {
+      listed = (await orca.host.call('project.list')).projects
+      trouble = null
+    } catch (error) {
+      trouble = error.message // What was found before stays.
+      return
+    }
+    const found = []
+    for (const { id, name, kind, hostId, path: checkout, hidden } of listed) {
+      if (kind !== 'git' || hostId !== 'local' || hidden) continue
+      const folder = await queueFolder(checkout).catch(() => null)
+      if (!folder || !(await stat(path.join(folder, 'status.json')).catch(() => null))) continue
+      const view = await readStatus(folder).then((status) => viewOf(status, Date.now() / 1000), () => null)
+      found.push({ id, name, folder, bad: Boolean(view && (view.failed || view.state === 'stopped')) })
+    }
+    projects = found
+  }
+
+  /** The one that was chosen, or the only one there is. */
+  async function choose() {
+    const id = await orca.settings.get('project')
+    chosen = projects.find((each) => each.id === id) ?? (projects.length === 1 ? projects[0] : null)
+    about = chosen ? await readAbout(chosen.folder) : { call: null, tickets: null }
+  }
+
+  async function readQueue() {
+    if (!chosen) {
+      state = { problem: projects.length ? 'unchosen' : trouble ? 'no list' : 'no project', status: null }
+      return
+    }
+    const found = await stat(path.join(chosen.folder, 'status.json')).catch(() => null)
+    if (!found) {
+      date = null
+      around = 0
+      state = { problem: 'no project', status: null }
+      return
+    }
+    if (found.mtimeMs === date) return
+    try {
+      const status = await readStatus(chosen.folder)
+      date = found.mtimeMs
+      state = { problem: null, status }
+    } catch (error) {
+      // Tried again at the next look. What was read before stays, if it was from here.
+      if (!state.status || date === null) state = { problem: 'unreadable', status: null }
+      orca.log(`status.json: ${error.message}`)
+    }
+  }
+
+  /** The builds of the chosen project. The tickets are those of the whole computer. */
+  async function buildsHere() {
+    if (!chosen || !about.tickets) return []
+    const mine = []
+    for (const { root, ...each } of await readBuilds(about.tickets)) {
+      const folder = await queueFolder(root).catch(() => null)
+      if (folder?.toLowerCase() === chosen.folder.toLowerCase()) mine.push(each)
+    }
+    return mine
+  }
+
+  /** Memory or processor, by the same limits as the status command. */
+  async function shortage() {
+    const now = os.cpus().reduce((sum, { times }) => {
+      const all = Object.values(times).reduce((a, b) => a + b, 0)
+      return { idle: sum.idle + times.idle, all: sum.all + all }
+    }, { idle: 0, all: 0 })
+    // Two looks can follow each other at once, and a moment says nothing.
+    const long = !clocks || now.all - clocks.all > 2000 * os.cpus().length
+    const busy = clocks && long ? now.idle - clocks.idle < 0.05 * (now.all - clocks.all) : lack === 'the processor is busy'
+    if (long) clocks = now
+    if (!builds.some((each) => each.builds)) return null
+    if (os.freemem() < 4 * 2 ** 30 || (await readReserved(about.tickets)) >= 80) return 'memory is short'
+    return busy ? 'the processor is busy' : null
+  }
+
+  async function paint() {
+    const next = barOf(shown(), Date.now() / 1000)
+    if (JSON.stringify(next) === bar) return
+    bar = JSON.stringify(next)
+    await orca.host.call('statusBar.update', { id: 'queue', ...next })
+  }
+
+  // One look after the other, never two at once.
+  let looking = Promise.resolve()
+  let told = ''
+  function look() {
+    looking = looking.then(async () => {
+      if (ended) return
+      if (Date.now() - around >= LOOK_AROUND) await lookAround()
+      await choose()
+      if (ended) return
+      follow(chosen?.folder ?? null)
+      await readQueue()
+      builds = await buildsHere()
+      lack = await shortage()
+      if (ended) return
+      const now = JSON.stringify(shown())
+      if (now !== told) {
+        told = now
+        orca.panels.post('status.changed', shown())
+      }
+      await paint()
+    }).catch((error) => orca.log(`look: ${error.message}`))
+    return looking
+  }
+
+  orca.panels.handle('status.get', async () => {
+    around = 0
+    await look()
+    return shown()
+  })
+  orca.panels.handle('project.choose', async ({ id }) => {
+    if (!projects.some((each) => each.id === id)) throw new Error('This project is not in the list any more.')
+    await orca.settings.set('project', id)
+    await look()
+    return shown()
+  })
+  orca.panels.handle('log.get', async ({ branch, ended: when }) => {
+    const result = state.status?.results.find((each) => each.branch === branch && each.ended === when)
+    if (!result?.log) throw new Error('This log is not in the list any more.')
+    return readLog(chosen.folder, result.log)
+  })
+  const settings = orca.settings.onDidChange(look)
+  const timer = setInterval(look, LOOK)
+  look()
+
+  stop = async () => {
+    ended = true
+    settings.dispose()
+    clearInterval(timer)
+    clearTimeout(soon)
+    watcher?.close()
+    ticketWatcher?.close()
+    await looking
+  }
+}
+
+export const deactivate = () => stop()

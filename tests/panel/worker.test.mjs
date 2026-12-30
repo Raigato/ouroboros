@@ -1,0 +1,167 @@
+// The worker on real files in a temporary folder, with Orca's stand-in for the host.
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, assert, beforeEach, mockHost, mountWorker, test } from 'orca/testing'
+import * as main from '../../panel/worker.mjs'
+
+let root, queue, worker, tickets
+const status = (more) => ({ written: 1, alive: null, now: null, waiting: [], results: [], usual_seconds: null, main: 'aaaaaaa', not_uploaded: ['one', 'two'], ...more })
+
+/** As the queue does it: a new file takes the place of the old one. */
+async function write(value) {
+  const next = path.join(queue, 'status.json.1.new')
+  await writeFile(next, typeof value === 'string' ? value : JSON.stringify(value))
+  await rename(next, path.join(queue, 'status.json'))
+}
+const project = (name, more) => ({ id: `id-${name}`, name, kind: 'git', hostId: 'local', path: path.join(root, name), ...more })
+const start = async (projects = [project('game')], settings = {}) =>
+  (worker = await mountWorker(main, { host: mockHost({ settings, results: { 'project.list': () => ({ projects, truncated: false }) } }) }))
+/** Another project with a queue. */
+async function another(name, value) {
+  const folder = path.join(root, name, '.git', 'ouroboros')
+  await mkdir(folder, { recursive: true })
+  await writeFile(path.join(folder, 'status.json'), JSON.stringify(value))
+}
+async function until(holds, within = 3000) {
+  const end = Date.now() + within
+  while (!holds()) {
+    assert.ok(Date.now() < end, 'it did not happen in time')
+    await new Promise((done) => setTimeout(done, 20))
+  }
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'ouroboros-panel-'))
+  queue = path.join(root, 'game', '.git', 'ouroboros')
+  await mkdir(path.join(queue, 'logs'), { recursive: true })
+  tickets = path.join(root, 'tickets')
+})
+afterEach(async () => {
+  await worker?.deactivate()
+  assert.deepEqual(worker?.refusals ?? [], [])
+  worker = undefined
+  await rm(root, { recursive: true, force: true })
+})
+
+test('reads the file, and tells the panel and the status bar of a change at once', async () => {
+  await write(status({}))
+  await start()
+  const first = await worker.request('status.get')
+  assert.equal(first.status.main, 'aaaaaaa')
+  assert.equal(first.status.not_uploaded, 2)
+  const before = Date.now()
+  await write(status({ main: 'bbbbbbb', results: [{ branch: 'a/x', state: 'failed', ended: 5 }] }))
+  await until(() => worker.posts.at(-1)?.payload.status?.main === 'bbbbbbb')
+  assert.ok(Date.now() - before < 2000, 'the watch told of it, not the look every five seconds')
+  await until(() => worker.host.callsOf('statusBar.update').at(-1)?.text === '🐍 1 failed')
+})
+
+test('says what is missing', async () => {
+  await start([])
+  assert.equal((await worker.request('status.get')).problem, 'no project')
+  await worker.deactivate()
+  await start([project('nowhere'), project('game')])
+  assert.equal((await worker.request('status.get')).problem, 'no project')
+  await write('{"half":')
+  assert.equal((await worker.request('status.get')).problem, 'unreadable')
+  await write(status({}))
+  assert.equal((await worker.request('status.get')).problem, null)
+})
+
+test('offers only projects of this computer that are shown and have a queue, and takes a single one by itself', async () => {
+  await write(status({}))
+  for (const name of ['far', 'hidden', 'plain']) await another(name, status({}))
+  await start([project('game'), project('empty'), project('far', { hostId: 'ssh:x' }), project('hidden', { hidden: true }), project('plain', { kind: 'folder' })])
+  const { projects, project: chosen, problem } = await worker.request('status.get')
+  assert.deepEqual([projects, chosen, problem], [[{ id: 'id-game', name: 'game', bad: false }], 'id-game', null])
+  assert.deepEqual(worker.host.callsOf('settings.set'), [])
+})
+
+test('with several it asks, remembers the project and not its folder, and marks one where something failed', async () => {
+  await write(status({}))
+  await another('second', status({ main: 'ccccccc', results: [{ branch: 'a/x', state: 'failed', ended: 5 }] }))
+  await start([project('game'), project('second')])
+  const first = await worker.request('status.get')
+  assert.equal(first.problem, 'unchosen')
+  assert.deepEqual(first.projects.map((each) => each.bad), [false, true])
+  assert.equal((await worker.request('project.choose', { id: 'id-second' })).status.main, 'ccccccc')
+  assert.equal(worker.host.callsOf('statusBar.update').at(-1).text, '🐍 1 failed')
+  const kept = worker.host.data().settings
+  assert.equal(kept.project, 'id-second')
+  assert.ok(!JSON.stringify(kept).includes(path.basename(root)))
+  await assert.rejects(() => worker.request('project.choose', { id: 'id-else' }), /not in the list/)
+  await worker.deactivate()
+  await rename(path.join(root, 'second'), path.join(root, 'moved'))
+  await start([project('game'), project('second', { path: path.join(root, 'moved') })], { project: 'id-second' })
+  assert.equal((await worker.request('status.get')).status.main, 'ccccccc')
+})
+
+test('finds the queue from a worktree', async () => {
+  await write(status({}))
+  const own = path.join(root, 'game', '.git', 'worktrees', 'side')
+  await mkdir(own, { recursive: true })
+  await writeFile(path.join(own, 'commondir'), '../..\n')
+  await mkdir(path.join(root, 'side'))
+  await writeFile(path.join(root, 'side', '.git'), `gitdir: ${own}\n`)
+  await start([project('side')])
+  assert.equal((await worker.request('status.get')).status.main, 'aaaaaaa')
+})
+
+test('opens a log of the list, and no file outside of the folder of logs', async () => {
+  const good = path.join(queue, 'logs', 'x.log')
+  await writeFile(good, 'first line\n' + 'more\n'.repeat(60000) + 'the end')
+  await writeFile(path.join(root, 'private.txt'), 'private')
+  await write(status({ results: [
+    { branch: 'a/x', state: 'failed', ended: 5, log: good },
+    { branch: 'a/y', state: 'failed', ended: 6, log: path.join(queue, 'logs', '..', '..', '..', '..', 'private.txt') }] }))
+  await start()
+  await worker.request('status.get')
+  const log = await worker.request('log.get', { branch: 'a/x', ended: 5 })
+  assert.ok(log.cut && log.text.startsWith('more\n') && log.text.endsWith('the end'))
+  await assert.rejects(() => worker.request('log.get', { branch: 'a/y', ended: 6 }), /not in the folder/)
+  await assert.rejects(() => worker.request('log.get', { branch: 'a/z', ended: 5 }), /not in the list/)
+})
+
+test('changes nothing in the folder of the queue', async () => {
+  await write(status({}))
+  await start()
+  await worker.request('status.get')
+  assert.deepEqual((await readdir(queue)).sort(), ['logs', 'status.json'])
+  assert.deepEqual(JSON.parse(await readFile(path.join(queue, 'status.json'), 'utf8')), status({}))
+})
+
+test('reads who builds in this project, also from tickets without a kind, and tells of a change at once', async () => {
+  await mkdir(path.join(tickets, 'start'), { recursive: true })
+  await another('second', status({}))
+  for (const name of ['one', 'two', 'three', 'four', 'gone']) {
+    await mkdir(path.join(root, name))
+    await writeFile(path.join(root, name, '.git'), `gitdir: ${path.join(root, 'game', '.git', 'worktrees', name)}\n`)
+    await mkdir(path.join(root, 'game', '.git', 'worktrees', name), { recursive: true })
+    await writeFile(path.join(root, 'game', '.git', 'worktrees', name, 'commondir'), '../..\n')
+  }
+  const ticket = (second, id = process.pid) => path.join(tickets, `0${1_798_629_000 + second + 62_135_596_800}0000000-${id}`)
+  await writeFile(ticket(1), `${path.join(root, 'one')}|False|12:11|big|1798629500`)
+  await writeFile(ticket(2), `${path.join(root, 'two')}|False|12:12`)
+  await writeFile(path.join(tickets, 'start', 'reserved'), '85')
+  await writeFile(ticket(3), `${path.join(root, 'three')}|False|12:13`)
+  await writeFile(ticket(4), `${path.join(root, 'four')}|False|12:14|small`)
+  await writeFile(ticket(5, 4_000_000_000), `${path.join(root, 'gone')}|False|12:15|big`)
+  await writeFile(ticket(6), `${path.join(root, 'second')}|True|12:16|big|1798629500`)
+  await write(status({}))
+  await start()
+  // Without a word of the queue about it, nobody looks for tickets anywhere.
+  assert.deepEqual((await worker.request('status.get')).builds, [])
+  await writeFile(path.join(queue, 'about.json'), JSON.stringify({ call: 'python tools/ouroboros.py', tickets }))
+  const { builds, lack, call } = await worker.request('status.get')
+  assert.equal(call, 'python tools/ouroboros.py')
+  assert.equal(lack, 'memory is short')
+  assert.equal(builds[1].began, null)
+  assert.deepEqual(builds.map((each) => `${each.name} ${each.builds}`), ['one true', 'two true', 'three false', 'four false'])
+  assert.deepEqual([builds[0].asked, builds[0].began, builds[3].kind], [1_798_629_001, 1_798_629_500, 'small'])
+  const before = Date.now()
+  await rm(ticket(1))
+  await until(() => worker.posts.at(-1)?.payload.builds?.length === 3)
+  assert.ok(Date.now() - before < 2000, 'the watch told of it')
+  assert.equal((await readdir(tickets)).length, 6)
+})

@@ -1,0 +1,94 @@
+import { assert, test } from 'orca/testing'
+import { barOf, buildsOf, viewOf } from '../../panel/view.mjs'
+
+const T = 1_000_000
+const result = (branch, state, ended) => ({ branch, title: branch, state, ended, commit: 'c'.repeat(40), tip: null, step: null, reason: null, log: null })
+const status = (more) => ({ written: T, alive: null, now: null, waiting: [], results: [], usual_seconds: 100, main: 'abc1234', not_uploaded: 0, ...more })
+const step = (name, began, ended = null) => ({ name, began, ended })
+const now = (steps, tests = null) => ({ branches: [{ branch: 'a/x', title: 'X' }], began: steps[0].began, steps, tests })
+const one = { branch: 'a/y', title: 'Y', held: null, again: null }
+
+test('nothing to do is empty, however old the sign of life is', () => {
+  assert.equal(viewOf(status({}), T).state, 'empty')
+  assert.equal(viewOf(status({ alive: T - 9999 }), T).state, 'empty')
+})
+
+test('stopped by the rule of the queue: work, and no sign of life for more than 20 seconds', () => {
+  const state = (alive) => viewOf(status({ alive, waiting: [one] }), T).state
+  assert.equal(state(T - 20), 'waiting')
+  assert.equal(state(T - 21), 'stopped')
+  assert.equal(state(null), 'stopped')
+  assert.equal(viewOf(status({ now: now([step('rebase', T)]) }), T).state, 'stopped')
+})
+
+test('red until the same branch has landed', () => {
+  const failed = (...results) => viewOf(status({ results }), T).failed
+  assert.equal(failed(result('a/x', 'failed', 5)), 1)
+  assert.equal(failed(result('a/y', 'landed', 9), result('a/x', 'failed', 5)), 1)
+  assert.equal(failed(result('a/x', 'landed', 9), result('a/x', 'failed', 5)), 0)
+  assert.equal(failed(result('a/x', 'failed', 9), result('a/x', 'landed', 5)), 1)
+  assert.equal(failed(result('a/x', 'failed', 9), result('a/x', 'failed', 5)), 1)
+})
+
+test('the steps, the tests and the clock', () => {
+  const steps = [step('rebase', T - 50, T - 49), step('tests', T - 40)]
+  const { landing } = viewOf(status({ alive: T, now: now(steps, { done: 50, all: 100 }) }), T)
+  assert.deepEqual(landing.steps.map((each) => each.state), ['done', 'not needed', 'now', 'to come'])
+  assert.equal(landing.took, '0:50')
+  assert.equal(landing.usual, '1:40')
+  assert.ok(Math.abs(landing.progress - 0.77) < 1e-9)
+})
+
+test('the ring never goes back and never fills before the end', () => {
+  let last = -1
+  for (const [steps, tests] of [
+    [[step('rebase', T - 1)], null], [[step('rebase', T - 500)], null], [[step('build', T)], null], [[step('build', T - 5000)], null],
+    [[step('tests', T)], null], [[step('tests', T)], { done: 0, all: 9 }], [[step('tests', T)], { done: 9, all: 9 }], [[step('land', T - 60)], null]
+  ]) {
+    const { progress } = viewOf(status({ alive: T, now: now(steps, tests), usual_seconds: null }), T).landing
+    assert.ok(progress >= last && progress < 1, `${progress} after ${last}`)
+    last = progress
+  }
+})
+
+test('a stopped landing has a stopped clock', () => {
+  const view = viewOf(status({ alive: T - 100, now: now([step('build', T - 130)]) }), T)
+  assert.equal(view.landing.took, '0:30')
+})
+
+test('the status bar says what it is, and is red only for a failure or a stop', () => {
+  const bar = (more, builds = []) => barOf({ problem: null, status: status(more), builds }, T)
+  const said = (more) => [bar(more).text, bar(more).tone]
+  const failed = result('a/x', 'failed', 5)
+  assert.deepEqual(said({}), ['🐍 Ouroboros', 'neutral'])
+  assert.deepEqual(said({ waiting: [one] }), ['🐍 Queue stopped', 'danger'])
+  assert.ok(barOf({ problem: null, call: 'python tools/ouroboros.py', status: status({ waiting: [one] }) }, T).tooltip.includes('python tools/ouroboros.py start'))
+  assert.deepEqual(said({ alive: T, waiting: [one, one] }), ['🐍 2 waiting to land', 'neutral'])
+  assert.deepEqual(said({ results: [failed] }), ['🐍 1 failed', 'danger'])
+  const landing = { alive: T, now: now([step('tests', T)], { done: 1, all: 2 }) }
+  assert.deepEqual(said(landing), ['🐍 Landing 77%', 'success'])
+  assert.ok(bar(landing).tooltip.includes('Landing x, at the step tests'))
+  assert.deepEqual(said({ ...landing, results: [failed] }), ['🐍 Landing 77%', 'success'])
+  assert.ok(bar({ ...landing, results: [failed] }).tooltip.includes('1 branch failed'))
+  assert.equal(barOf({ problem: 'no project', status: null }, T).tone, 'neutral')
+})
+
+test('the builds: who builds since when, who waits, and nothing if nobody does', () => {
+  const build = (name, asked, began, more) => ({ name, main: false, kind: 'big', asked, began, builds: began !== null, ...more })
+  const view = buildsOf([build('x', T - 500, T - 65), build('old', T - 180, null, { kind: null, builds: true }), build('y', T - 30, null, { kind: 'small' }),
+    build('shop-1a2b3c4d', T - 9, T - 9, { kind: 'landing' }), build('shop', T - 5, T - 5, { main: true })], T)
+  assert.deepEqual(view.now.map((each) => `${each.name} ${each.since}`), ['x for 1:05', 'old ', 'Main checkout for 0:05'])
+  assert.deepEqual(view.now.map((each) => each.waited), ['waited 7 min before', '', ''])
+  assert.equal(buildsOf([build('x', T, T)], T, 'memory is short').lack, 'memory is short')
+  assert.equal(buildsOf([build('x', T, null)], T, 'memory is short').lack, null)
+  assert.deepEqual(view.next, [{ name: 'y', since: '0:30', small: true }])
+  assert.equal(view.text, '3 building, 1 waiting to build')
+  assert.equal(buildsOf([], T).text, '')
+})
+
+test('builds are no work of the queue', () => {
+  const builds = [{ name: 'x', main: false, kind: 'big', asked: T, began: T, builds: true }]
+  const bar = barOf({ problem: null, status: status({}), builds }, T)
+  assert.deepEqual([bar.text, bar.tone], ['🐍 Ouroboros', 'neutral'])
+  assert.ok(bar.tooltip.includes('Nothing to swallow. Builds of workers: 1 building'))
+})

@@ -1,0 +1,54 @@
+// Stands in for Orca in an ordinary page, with made-up states of the queue. Not part of the plugin's work.
+const wanted = new URLSearchParams(location.search)
+document.documentElement.className = wanted.get('theme')
+const T = Date.now() / 1000
+const hash = (n) => ((n * 48271 * 7919) % 0xfffffff).toString(16).padStart(7, '4').padEnd(40, '0')
+const entry = (branch, title, more = {}) => ({ branch: `team/${branch}`, title, worker: branch, commit: hash(title.length), ...more })
+const ended = (n, minutes, state, branch, title, more = {}) =>
+  entry(branch, title, { state, tip: state === 'landed' ? hash(n) : null, step: null, reason: null, log: `C:\\shop\\.git\\ouroboros\\logs\\${branch}.log`, ended: T - minutes * 60, seconds: 141, ...more })
+const landed = [
+  ended(71, 12, 'landed', 'saved-carts', 'A cart is still there after signing in on another device, with what was in both'),
+  ended(52, 47, 'landed', 'price-labels', 'Prices show the tax of the country the parcel goes to'),
+  ended(33, 190, 'landed', 'landing-queue', 'Ouroboros, the landing queue: hand in a branch and go on; it rebases, renews generated files, checks and moves main')
+]
+const failure = ended(90, 4, 'failed', 'vouchers', 'A voucher counts once for each order, not for each parcel', {
+  step: 'tests', reason: '2 of 799 failed' })
+const twin = entry('search-hints', 'Search offers words after three letters')
+const queue = [
+  entry('mail-texts', 'Mails about an order name the day it arrives', { since: T - 200, held: null, again: null }),
+  entry('new-start-page', 'A calmer start page with the newest things first', { since: T - 700, held: 'In the main checkout stand in the way: pages/start.html (changed and not committed)', again: T + 170 })
+]
+const base = { written: T, alive: null, now: null, waiting: [], results: landed, usual_seconds: 141, main: '79b21d6', not_uploaded: 2 }
+const step = (name, began, end) => ({ name, began: T - began, ended: end === null ? null : T - end })
+const working = { branches: [entry('faster-lists', 'Long lists open at once and fill while you scroll'), twin], began: T - 104,
+  steps: [step('rebase', 104, 102), step('build', 102, 25), step('tests', 25, null)], tests: { done: 412, all: 799 } }
+const STATES = {
+  working: { ...base, alive: T, now: working, waiting: queue },
+  waiting: { ...base, alive: T, waiting: [queue[1], { ...queue[0], held: 'In the main checkout stand in the way: docs/mails.md (changed and not committed)', again: T + 40 }] },
+  failed: { ...base, results: [failure, ...landed] },
+  retry: { ...base, alive: T, now: { ...working, branches: [entry('vouchers', failure.title)], steps: [step('rebase', 40, 38), step('build', 38, null)], tests: null }, results: [failure, ...landed] },
+  empty: { ...base, written: T - 7300, not_uploaded: 0 },
+  stopped: { ...base, alive: T - 900, now: { ...working, began: T - 1000, steps: [step('rebase', 1000, 998), step('build', 998, null)], tests: null }, waiting: queue }
+}
+const build = (name, asked, began, kind = 'big') => ({ name, main: false, kind, asked: T - asked, began: began === null ? null : T - began, builds: began !== null })
+const BUILDS = {
+  builds: [build('faster-lists', 560, 131), build('mail-texts', 330, 74), build('winter-sale', 320, null), build('order-forms', 310, null),
+    build('search-hints', 300, null, 'small'), build('night-colours', 290, null), build('user-names', 150, null), build('parcel-choice', 70, null, 'small')],
+  both: [build('shop-1a2b3c4d', 79, 79, 'landing'), build('faster-lists', 560, 131), build('winter-sale', 320, null)]
+}
+STATES.builds = STATES.empty
+STATES.both = { ...STATES.working, now: { ...working, steps: [step('rebase', 81, 79), step('build', 79, null)], tests: null } }
+STATES.several = STATES.working
+const SEVERAL = [{ id: 'one', name: 'shop', bad: false }, { id: 'two', name: 'warehouse', bad: true }]
+const name = wanted.get('state')
+window.orca = {
+  plugin: {
+    on: () => ({ dispose() {} }),
+    request: async (what) => what === 'log.get'
+      ? { path: failure.log, cut: true, text: 'ok      orders/two-parcels\nFAILED  orders/voucher-once\n  expected 41.00, got 36.00\nFAILED  orders/voucher-total\n  expected 120.40, got 117.60\n797 passed, 2 failed' }
+      : name === 'none' ? { problem: 'no project', status: null, builds: [], projects: [], project: null }
+      : name === 'choose' ? { problem: 'unchosen', status: null, builds: [], projects: SEVERAL, project: null }
+      : { problem: null, call: 'python ouroboros.py', projects: name === 'several' ? SEVERAL : SEVERAL.slice(0, 1), project: 'one', builds: BUILDS[name] ?? [], lack: name === 'builds' ? 'memory is short' : null, status: STATES[name === 'log' ? 'failed' : name] }
+  }
+}
+if (name === 'log') setTimeout(() => document.querySelector('button[data-branch]').click(), 300)

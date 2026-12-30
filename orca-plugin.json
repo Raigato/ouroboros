@@ -1,0 +1,52 @@
+{
+  "manifestVersion": 2,
+  "id": "ouroboros",
+  "name": "Ouroboros",
+  "version": "0.3.0",
+  "description": "Shows the landing queue of a project: what lands now, what waits, how the last branches ended, and which workers build. It only reads.",
+  "icon": "icon.png",
+  "engines": {
+    "orca": ">=1.4.327"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "panel/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "queue",
+        "title": "Ouroboros",
+        "icon": {
+          "path": "M34.2 9.9L36.9 11.7L39.2 14.0L41.2 16.6L42.7 19.7L43.6 23.0L43.8 26.5L43.5 29.9L42.5 33.3L40.9 36.5L38.7 39.3L36.0 41.7L32.9 43.6L29.5 44.8L26.0 45.5L22.4 45.5L18.8 44.9L15.4 43.7L12.3 42.0L9.5 39.7L7.2 36.9L5.4 33.8L4.1 30.4L3.5 26.9L3.5 23.3L4.1 19.7L5.3 16.3L7.1 13.2L9.4 10.5L12.2 8.1L15.3 6.3L17.9 11.9L15.7 13.2L13.8 14.8L12.2 16.8L10.9 18.9L10.1 21.3L9.7 23.8L9.7 26.3L10.1 28.8L11.0 31.2L12.3 33.3L13.9 35.2L15.8 36.9L18.0 38.1L20.4 38.9L22.9 39.4L25.4 39.3L27.9 38.9L30.2 38.0L32.4 36.7L34.4 35.1L36.0 33.2L37.4 31.1L38.4 28.7L39.1 26.1L39.3 23.4L39.0 20.7L38.3 18.1L37.1 15.5L35.5 13.1L33.4 11.1zM14.5 6.5C16.5 2.6 21 1.4 25.5 2.6C29 3.6 32 5 34 7L26.5 8.6L32 12C28.5 14.6 24 15.2 20.5 14C17.5 13 15 11.5 14.5 6.5z",
+          "viewBox": "0 0 48 48",
+          "mode": "fill"
+        },
+        "entry": "panel/index.html"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "queue",
+        "text": "🐍 Ouroboros",
+        "tooltip": "Ouroboros, the landing queue"
+      }
+    ],
+    "settings": [
+      {
+        "key": "project",
+        "title": "Project",
+        "description": "Written by the panel, where you choose the project. This is its id in Orca; empty means that none was chosen.",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
+    }
+  ]
+}
