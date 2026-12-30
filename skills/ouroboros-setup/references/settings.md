@@ -104,7 +104,7 @@ A script that starts heavy programs without the queue can put itself under the l
 
 ## `[turns.<name>]`
 
-Turns for other heavy programs, such as a game that draws or a tool that needs the whole graphics card. Give each kind a name, for example `[turns.game]`, and run it with `python ouroboros.py turn game -- the-program its-arguments`. It waits, runs the program at a low priority, and ends with its exit code. The order is strict, so that nobody has to wait for ever, and each worktree has one turn at a time. `status` shows who has the turn, who waits, and why.
+Turns for other heavy programs, such as a game that draws or a tool that needs the whole graphics card. Give each kind a name, for example `[turns.game]`, and run it with `python ouroboros.py turn game -- the-program its-arguments`. It waits, runs the program at a low priority, and ends with its exit code. The order is strict, so that nobody has to wait for ever, and each worktree has one turn at a time. `status` shows who is running, who waits, and why.
 
 | Setting | Usual | What it says |
 |---|---|---|

@@ -971,10 +971,10 @@ def must_wait(queue, mine, rule, alone):
         return f"{len(ahead)} waiting before this one"
     running = [name_of_build(each) for each in queue if each.builds]
     if len(running) >= (1 if alone else rule.at_most):
-        return f"{' and '.join(running)} {'has' if len(running) == 1 else 'have'} the turn"
+        return f"{' and '.join(running)} {'is' if len(running) == 1 else 'are'} running"
     if is_big(me, rule):
         if len(big := [name_of_build(each) for each in queue if each.builds and is_big(each, rule)]) >= rule.at_most_big:
-            return f"it is big, and so {'is' if len(big) == 1 else 'are'} {' and '.join(big)}, which {'has' if len(big) == 1 else 'have'} the turn"
+            return f"it is big, and so {'is' if len(big) == 1 else 'are'} {' and '.join(big)}, which {'is' if len(big) == 1 else 'are'} running"
         if running and len(running) >= rule.at_most - 1:
             return "it is big, and the last place is for small ones"
     return None
@@ -995,7 +995,7 @@ def lacks(queue, rule, limit, needs, since):
         # A program may take its memory only a minute after its start: until the card shows it, what it has said counts.
         said = sum(float(each.kind or 0) for each in queue if each.builds) if rule.big_gb is not None else 0
         if needs and said > used and said + needs > there * limit.card_memory / 100:
-            return f"the graphics card is full: those who have the turn need {said:.0f} of {there:.0f} GB, {needs:g} more are needed"
+            return f"the graphics card is full: those running now need {said:.0f} of {there:.0f} GB, {needs:g} more are needed"
         if needs and used + needs > there * limit.card_memory / 100:
             return f"the graphics card is full: {used:.0f} of {there:.0f} GB are in use, {needs:g} more are needed"
         if busy > rule.card_load:
@@ -1121,13 +1121,13 @@ def as_they_go(queue):
 
 
 def turns():
-    """For status: of each kind the name, who has the turn or waits for it, and why the first one waits."""
+    """For status: of each kind the name, who runs now or waits, and why the first one waits."""
     settings, found = settings_of_main(), []
     for name, rule in settings.turns.items():
         queue = tickets(folder := turn_folder(settings, name))
         first = next((each for each in queue if not each.builds and not must_wait(queue, each.name, rule, False)), None)
         why = first and (lacks(queue, rule, settings.limit, float(first.kind or 0), since_start(folder)) or "it is the next one")
-        # That others have the turn shows by itself. That a place is free, but not for a big one, does not.
+        # That others are running shows by itself. That a place is free, but not for a big one, does not.
         first = next((each for each in as_they_go(queue) if not each.builds), None)
         if not why and first and is_big(first, rule) and sum(each.builds for each in queue) < rule.at_most:
             why = must_wait(queue, first.name, rule, False)
@@ -1771,7 +1771,7 @@ def picture_of_turns(kinds):
         waiting_ = 0
         for place, one in enumerate(sorted(queue, key=lambda each: not each.builds)):
             waiting_ += not one.builds
-            state = f"has the turn for {clock(time.time() - one.began)}" if one.builds else f"waits for {clock(time.time() - one.asked)}"
+            state = f"running for {clock(time.time() - one.began)}" if one.builds else f"waits for {clock(time.time() - one.asked)}"
             head = yellow("now  ") if one.builds else f"{waiting_:<5}"
             lines.append(fit(name.upper() if place == 0 else "", 9) + head + fit(name_of_build(one), 25) + state)
             if waiting_ == 1 and not one.builds and why:

@@ -184,10 +184,10 @@ def who_must_wait(p):
         ("The first one goes", "a 0, b 0", "a", None),
         ("The order is strict", "a 0, b 0", "b", "1 waiting before this one"),
         ("A second one beside the first", "a 1, b 0", "b", None),
-        ("No third one", "a 1, b 1, c 0", "c", "a and b have the turn"),
+        ("No third one", "a 1, b 1, c 0", "c", "a and b are running"),
         ("Each checkout has one", "a 1, a 0", "a", "this checkout has a turn already"),
         ("and its second one keeps nobody from the place", "a 1, a 0, b 0", "b", None),
-        ("Nobody goes beside another one while the computer is wanted elsewhere", "a 1, b 0 alone", "b", "a has the turn"),
+        ("Nobody goes beside another one while the computer is wanted elsewhere", "a 1, b 0 alone", "b", "a is running"),
     ]
     rule = ouroboros.understand("[turns.game]\nat_most = 2").turns["game"]
     for what, queue, mine, wanted in cases:
@@ -206,12 +206,12 @@ def last_place_for_small_ones(p):
     single = ouroboros.understand("[turns.game]\nbig_gb = 6").turns["game"]
     last = "it is big, and the last place is for small ones"
     for what, rule, queue, wanted in [
-        ("Three small ones", usual, "a 3 1, b 3 1, c 3 0", None), ("No fourth one", usual, "a 3 1, b 3 1, c 3 1, d 3 0", "a and b and c have the turn"),
+        ("Three small ones", usual, "a 3 1, b 3 1, c 3 0", None), ("No fourth one", usual, "a 3 1, b 3 1, c 3 1, d 3 0", "a and b and c are running"),
         ("A big one first", usual, "a 10 0", None), ("A big one beside a small one", usual, "a 3 1, b 10 0", None),
         ("The third place is not for a big one", usual, "a 3 1, b 3 1, c 10 0", last), ("As much as big_gb is big", usual, "a 3 1, b 3 1, c 6 0", last),
-        ("Never two big ones", usual, "a 10 1, b 6 0", "it is big, and so is a, which has the turn"), ("Two small ones beside a big one", usual, "a 10 1, b 3 1, c 5.9 0", None),
+        ("Never two big ones", usual, "a 10 1, b 6 0", "it is big, and so is a, which is running"), ("Two small ones beside a big one", usual, "a 10 1, b 3 1, c 5.9 0", None),
         ("Nobody overtakes a big one", usual, "a 3 1, b 3 1, c 10 0, d 3 0", "1 waiting before this one"),
-        ("Two big ones, if the settings say so", two_big, "a 10 1, b 10 0", None), ("but not three", two_big, "a 10 1, b 10 1, c 10 0", "it is big, and so are a and b, which have the turn"),
+        ("Two big ones, if the settings say so", two_big, "a 10 1, b 10 0", None), ("but not three", two_big, "a 10 1, b 10 1, c 10 0", "it is big, and so are a and b, which are running"),
         ("A single place is for all", single, "a 10 0", None)]:
         made = [SimpleNamespace(name=str(place), root=f"/some/{name}", main=False, builds=has == "1", kind=needs) for place, (name, needs, has) in enumerate(each.split() for each in queue.split(", "))]
         answer = ouroboros.must_wait(made, made[-1].name, rule, False)
@@ -235,7 +235,7 @@ def room_on_the_card(p):
             assert wanted in answer if wanted else answer is None, f"{what}: {answer}"
         big, some = ouroboros.understand("[turns.game]\nat_most = 3\nbig_gb = 6").turns["game"], [SimpleNamespace(builds=True, kind="10"), SimpleNamespace(builds=True, kind="3")]
         for what, rule_, used, running, wanted in [
-            ("Those who run have not taken their memory yet", big, 2, some, "is full: those who have the turn need 13 of 16 GB, 3 more"),
+            ("Those who run have not taken their memory yet", big, 2, some, "is full: those running now need 13 of 16 GB, 3 more"),
             ("Without big_gb only the card counts", rule, 2, some, None), ("There is room for what they say", big, 2, some[:1], None),
             ("It is full, whatever they say", big, 12, some[1:], "is full: 12 of 16 GB are in use, 3 more"),
             ("Who waits has not taken anything", big, 2, [SimpleNamespace(builds=False, kind="10"), *some[1:]], None)]:
@@ -273,10 +273,10 @@ def turn_for_a_program(p):
         return process
     folder = p.tickets / "turns/game"
     one, two = start("one", SLEEP, "4"), start("two", SLEEP, "1")
-    p.until(lambda: "has the turn for" in p.queue("status")[1])
+    p.until(lambda: "running for" in p.queue("status")[1])
     shown = p.queue("status")[1]
     said, ((_, one_ends), (two_starts, _)) = times([one, two])
-    assert two_starts >= one_ends and "Waiting for the turn game: one has the turn." in said[1], said
+    assert two_starts >= one_ends and "Waiting for the turn game: one is running." in said[1], said
     assert "GAME" in shown and "one" in shown and "waits for" in shown, shown
     code, said = p.queue("turn", "game", "--", "python", "-c", COUNT + "\nraise SystemExit(7)")
     assert code == 7, said
