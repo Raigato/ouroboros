@@ -474,8 +474,15 @@ def fits_into_every_window(p):
     real, queue.settings_of_main = queue.settings_of_main, lambda: queue.understand("")
     try:
         parts = queue.parts_of_picture(status, building, None, [("film", building, "the reason")])
+        idle = {**status, "now": None, "waiting": []}
+        said = [" ".join(line for line in queue.picture(idle, *what)[1:4] if line and "BUILDS" not in line and "FILM" not in line)
+                for what in ((building[1:2], None, [("film", building[:8], None)]), ((), None, [("film", building[:1], None), ("game", building[:1], None)]), ())]
+        many = queue.picture(idle, building * 9, None, [("film", building * 9, None)])
     finally:
         queue.settings_of_main = real
+    assert said[0].startswith("Nothing to swallow. 1 building, 2 running, 6 waiting to run."), said
+    assert said[1].startswith("Nothing to swallow. 2 running.") and said[2].startswith("Nothing to swallow. Main is 1234567"), said
+    assert "18 building, 63 waiting to build, 18 running, 63 waiting to run." in " ".join(many) and all(len(line) <= 80 for line in many), many
     everything = [line for part in parts for entry in part.entries for line in entry]
     for rows in range(1, len(everything) + 3):
         lines = queue.in_rows(parts, rows)

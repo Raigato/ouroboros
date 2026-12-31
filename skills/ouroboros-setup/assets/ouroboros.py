@@ -2119,9 +2119,13 @@ def parts_of_turns(kinds):
     return parts
 
 
-def how_many(building):
-    now = sum(each.builds for each in building)
-    return ", ".join([f"{now} building"] * bool(now) + [f"{len(building) - now} waiting to build"] * (len(building) > now))
+def how_many(building, kinds):
+    """Who is busy besides the landings: builds, and turns of all kinds together."""
+    found = []
+    for queue, now, waits in ((building, "building", "to build"), ([one for _, queue, _ in kinds for one in queue], "running", "to run")):
+        busy = sum(bool(each.builds) for each in queue)
+        found += [f"{busy} {now}"] * bool(busy) + [f"{len(queue) - busy} waiting {waits}"] * (len(queue) > busy)
+    return ", ".join(found)
 
 
 def picture(*what):
@@ -2140,8 +2144,8 @@ def parts_of_picture(status, building=(), lack=None, kinds=(), no_room=None):
     else:
         lines = ["OUROBOROS" + f"{BRANCH} {status['main']}, {uploaded}".rjust(WIDE - 9)]
     if not now and not status["waiting"]:
-        rest = how_many(building) if building else f"{BRANCH[0].upper() + BRANCH[1:]} is {status['main']}, {uploaded}"
-        lines += ["", f"Nothing to swallow. {rest}."]
+        rest = how_many(building, kinds) or f"{BRANCH[0].upper() + BRANCH[1:]} is {status['main']}, {uploaded}"
+        lines += ["", *textwrap.wrap(f"Nothing to swallow. {rest}.", WIDE)]
     if now:
         lines.append("")
         for number, entry in enumerate(now["branches"]):
