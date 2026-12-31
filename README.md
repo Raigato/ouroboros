@@ -13,24 +13,31 @@ If something is wrong, only that branch is out, with the reason and a log. If so
 
 A second queue is for builds: if many worktrees want to build at once, they take turns, and more build at the same time when the computer has room.
 
-![The panel for Orca, light and dark: two branches land, two wait, one worker builds, three have landed](docs/panel.png)
+![The panel for Orca, light and dark: two branches land together and are at 78%, two workers build, two programs run, and somebody waits for each](docs/panel.png)
 
 Without the panel, `python ouroboros.py status` says the same, and `status --watch` keeps it open and up to date:
 
 ```
-OUROBOROS                                             main 79b21d6, 2 not uploaded
+OUROBOROS                                             main 79b21d6, all uploaded
 
 NOW      faster-lists             Long lists open at once and fill while you ..
          search-hints             Search offers words after three letters
-         rebase ok > build ok > TESTS 412/799 > land          1:44 of about 2 min
+         rebase ok > build ok > TESTS 412/799 > land         1:45 of about 2 min
 
 WAITING  1  mail-texts            Mails about an order name the day it arrives
 
 BUILDS   Workers building their own unfinished work. These are not landings.
-         now  parcel-choice            building for 2:11, waited 7 min before
+         now  winter-sale              building for 2:12
+         now  parcel-choice            building for 1:15
+         1    night-colours            waiting for 0:49
 
-LATELY   landed  12 min ago   saved-carts           1b0712c A cart is still t..
-         FAILED  47 min ago   vouchers              tests: 2 of 799 failed
+FILM     now  The picture maker        running for 3:36
+         now  new-start-page           running for 1:36
+         1    user-names               waits for 1:21
+         2    order-forms              waits for 0:26
+
+LATELY   landed  12 min ago   saved-carts           79b21d6 A cart is still t..
+         landed  47 min ago   price-labels          4c9567e Prices show the t..
 ```
 
 ## Start

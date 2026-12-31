@@ -65,10 +65,14 @@ STATES.busy = { ...base, alive: T, now: { ...working, branches: many(10, (at) =>
 STATES.first = { ...STATES.working, waiting: [entry('landing-queue', 'The queue says why the first one waits', { since: T - 30, held: null, again: null, first: FIRST }), ...queue] }
 STATES.both = { ...STATES.working, now: { ...working, steps: [step('rebase', 81, 79), step('build', 79, null)], tests: null } }
 STATES.several = STATES.working
+// The picture of the readme: something lands, builds and runs, and somebody waits for each. Its text in the readme is made from the same numbers.
+STATES.readme = { ...STATES.working, not_uploaded: 0, waiting: [queue[0]], results: [{ ...landed[0], tip: base.main.padEnd(40, '0') }, landed[1]] }
+BUILDS.readme = [build('winter-sale', 131, 131), build('parcel-choice', 74, 74), build('night-colours', 48, null)]
+TURNS.readme = films(null, turn('The picture maker', 260, 215, null), turn('new-start-page', 170, 95), turn('user-names', 80, null), turn('order-forms', 25, null))
 const WORKERS = {
   'faster-lists': { title: 'Lists: open at once and fill while scrolling (Catalog)' }, 'mail-texts': { title: 'Mails about orders say the day of arrival, in all four languages (Texts)' },
   'winter-sale': { title: 'Winter sale: prices, banner and end date' }, 'landing-queue': { title: 'The queue: why the first one waits' }, 'search-hints': { title: 'Search: hints after three letters' }, 'order-forms': { title: null },
-  'night-colours': { title: 'Night colours for the shop and the mails (Design)' }, vouchers: { title: 'Vouchers: once for each order' }, 'saved-carts': { title: 'Carts stay after signing in' }, 'new-start-page': { title: 'Start page: calmer, newest first' }
+  'night-colours': { title: 'Night colours for the shop and the mails (Design)' }, 'parcel-choice': { title: 'Parcels: choose the day and the place' }, 'user-names': { title: 'Names: longer ones, and in every script' }, vouchers: { title: 'Vouchers: once for each order' }, 'saved-carts': { title: 'Carts stay after signing in' }, 'new-start-page': { title: 'Start page: calmer, newest first' }
 }
 const SEVERAL = [{ id: 'one', name: 'shop', bad: false }, { id: 'two', name: 'warehouse', bad: true }]
 const name = wanted.get('state')
