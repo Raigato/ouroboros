@@ -22,8 +22,8 @@ Times are seconds since 1970.
 | Field | |
 |---|---|
 | `written` | when |
-| `alive` | the last sign of life. If something is there to do and this is older than 20 seconds, the queue is stopped |
-| `now` | null, or `branches`, `began`, `steps` (each with `name`, `began`, `ended`) `tests` (`done` and `all`, or null) and `short` (why it waits for memory, or null). The steps are `rebase`, `build`, `tests`, `land` |
+| `alive` | the last sign of life. If something is there to do and this is older than 20 seconds, the queue is stopped. While `now` is null, the newest `since` of those that wait counts as one too, as a hand-in starts the queue |
+| `now` | null, or `branches`, `began`, `steps` (each with `name`, `began`, `ended`) `tests` (`done` and `all`, or null), `short` (why it waits for memory, or null) and `split` (why the steps begin again for some of those that were tried together, in a few words, or null). The steps are `rebase`, `build`, `tests`, `land` |
 | `waiting` | `branch`, `title`, `worker` (the folder of its worktree), `commit`, `since`, `held` (why it waits, or null), `again` (when it is tried again), `first` (why it [goes first](settings.md#first), or null) |
 | `results` | the last 20, the newest first: `branch`, `title`, `worker`, `commit`, `state` (`landed`, `failed`, `taken out`), `tip` (what it is on main), `step` and `reason` if it failed, `log`, `ended`, `seconds` |
 | `usual_seconds` | how long a landing usually takes |

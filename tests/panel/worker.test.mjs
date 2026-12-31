@@ -241,6 +241,48 @@ test('reads the turns for other programs, with the words of the settings, and na
   assert.deepEqual((await worker.request('status.get')).turns.map(({ name, title, about }) => [name, title, about]), [['game', 'Test games', 'They draw.']])
 })
 
+test('tells of a turn at once, also of the first one of its kind', async () => {
+  const name = (second) => `0${1_798_629_000 + second + 62_135_596_800}0000000-${process.pid}`
+  const folder = path.join(tickets, 'turns', 'game')
+  const told = async (what, holds) => {
+    const before = Date.now()
+    await until(() => holds(worker.posts.at(-1)?.payload.turns?.[0]))
+    assert.ok(Date.now() - before < 2000, `the watch told of ${what}, not the look every five seconds`)
+  }
+  await mkdir(tickets)
+  await write(status({}))
+  await writeFile(path.join(queue, 'about.json'), JSON.stringify({ tickets, turns: [{ name: 'game' }] }))
+  await start()
+  assert.deepEqual((await worker.request('status.get')).turns, [])
+  await mkdir(path.join(folder, 'start'), { recursive: true })
+  await writeFile(path.join(folder, name(1)), 'Pictures|False|12:11|3')
+  await told('a kind that had no folder yet', (kind) => kind?.tickets.length === 1)
+  await writeFile(path.join(folder, 'start', 'why'), JSON.stringify({ ticket: name(1), why: 'it is big' }))
+  await told('the reason', (kind) => kind.why === 'it is big')
+  await writeFile(path.join(folder, name(1)), 'Pictures|False|12:11|3|1798629500')
+  await told('a beginning', (kind) => kind.tickets[0].has)
+  await writeFile(path.join(folder, name(2)), 'Tool|False|12:12|3')
+  await told('another one', (kind) => kind.tickets.length === 2)
+  await rm(path.join(folder, name(1)))
+  await told('an end', (kind) => kind.tickets.length === 1)
+})
+
+test('finds the tickets also if their folder is made only later', async () => {
+  await write(status({}))
+  await writeFile(path.join(queue, 'about.json'), JSON.stringify({ tickets, turns: [{ name: 'game' }] }))
+  await start()
+  assert.deepEqual((await worker.request('status.get')).turns, [])
+  const folder = path.join(tickets, 'turns', 'game')
+  await mkdir(folder, { recursive: true })
+  const ticket = (second) => writeFile(path.join(folder, `0${1_798_629_000 + second + 62_135_596_800}0000000-${process.pid}`), 'Pictures|False|12:11|3')
+  await ticket(1)
+  await until(() => worker.posts.at(-1)?.payload.turns?.[0]?.tickets.length === 1, 8000) // the look every five seconds
+  const before = Date.now()
+  await ticket(2)
+  await until(() => worker.posts.at(-1).payload.turns[0].tickets.length === 2)
+  assert.ok(Date.now() - before < 2000, 'from then on it is watched')
+})
+
 test('a turn under the name of a worktree has the description of its worker, if the ticket says which worktree it is', async () => {
   const folder = path.join(tickets, 'turns', 'game')
   const place = (...parts) => path.join(root, ...parts)

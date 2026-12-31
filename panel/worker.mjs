@@ -14,6 +14,9 @@ const LOOK = 5000
 const LOOK_AT_WORKERS = 15000
 /** Between two looks at the list of projects, and at how the ones that are not chosen are doing. */
 const LOOK_AROUND = 60000
+/** Of the files beside the tickets: a ticket itself, why the first one waits, and the mark of the last start. A ticket that is held open may tell of its
+ *  own beginning only later. */
+const SHOWS = /(^|[\\/])(\d{19}-\d+|why|last)$/
 /** How whoever belongs to another project is called. */
 const OTHERS = 'Another project'
 
@@ -49,9 +52,9 @@ export default function activate(orca) {
   let bar = ''
   let ended = false
 
-  function listen(folder, isMine, gone) {
+  function listen(folder, isMine, gone, recursive = false) {
     try {
-      const mine = watch(folder, { persistent: false }, (_, name) => {
+      const mine = watch(folder, { persistent: false, recursive }, (_, name) => {
         if (name && !isMine(name)) return
         clearTimeout(soon)
         soon = setTimeout(look, 50)
@@ -80,9 +83,10 @@ export default function activate(orca) {
       ticketWatcher = null
       tickets = about.tickets
     }
-    ticketWatcher ??= tickets && listen(tickets, () => true, (gone) => {
+    // With all folders in it, also those of kinds of turns that come later.
+    ticketWatcher ??= tickets && listen(tickets, (name) => SHOWS.test(name), (gone) => {
       if (ticketWatcher === gone) ticketWatcher = null
-    })
+    }, true)
   }
 
   /** What the panel gets. It never hears of the projects without a queue, nor of the ids of workspaces and terminals. */

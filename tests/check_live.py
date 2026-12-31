@@ -408,9 +408,34 @@ def goes_on_whatever_happens_to_the_files(p):
         (p.home / "status.json").unlink()
         p.write(waiting=[branch("two")])
         assert "The picture is old" not in terminal.until("What two brings")
-        p.write(waiting=[branch("two")], alive=1)
+        p.write(waiting=[branch("two", since=1)], alive=1)
         terminal.until("OUROBOROS IS STOPPED")
         assert terminal.code(0) is None
+
+
+def a_queue_that_is_about_to_start_is_not_stopped(p):
+    with p.watch() as terminal:
+        p.write(waiting=[branch("one")], alive=None)
+        assert "STOPPED" not in terminal.until("What one brings")
+        p.write(waiting=[branch("one", since=time.time() - 18)], alive=None)
+        time.sleep(1)
+        assert "STOPPED" not in terminal.text(), terminal.text()
+        terminal.until("OUROBOROS IS STOPPED", 5)       # nobody has started it
+
+
+def nothing_is_left_out_before_the_first_step(p):
+    """A landing is written down in two steps: whose it is, then what is done."""
+    commit, now = p.git("rev-parse", "HEAD"), time.time()
+    (p.home / "waiting").mkdir()
+    for name in ("one", "two"):
+        (p.home / f"waiting/{name}.json").write_text(json.dumps({**branch(name), "commit": commit, "at": now}), "utf-8")
+    begun = {"alive": now, "branches": [{**branch("one"), "commit": commit}]}
+    shown = []
+    for more in ({}, {"began": now, "steps": [{"name": "rebase", "began": now, "ended": None}]}):
+        (p.home / "now.json").write_text(json.dumps(begun | more), "utf-8")
+        said = json.loads(p.status("--json").stdout)
+        shown.append(([each["branch"] for each in (said["now"] or {"branches": []})["branches"]], sorted(each["branch"] for each in said["waiting"])))
+    assert shown == [([], ["one", "two"]), (["one"], ["two"])], shown
 
 
 def follows_the_size_of_the_window(p):
@@ -498,7 +523,7 @@ def fits_into_every_window(p):
     assert queue.cut("\033[32mabcdef\033[0m", 3) == "\033[32mabc\033[0m" and queue.cut("a\x07\x1b[2Jb", 9) == "a  [2Jb\033[K" and queue.cut("\u4e2d\u4e2d", 3) == "\u4e2d"
 
 
-CASES = [without_a_terminal_it_is_the_usual_one, opens_renews_itself_and_ends_quietly, ctrl_c_ends_nobody_else, draws_only_what_has_changed, shows_builds_turns_and_why_the_first_one_waits,
+CASES = [without_a_terminal_it_is_the_usual_one, a_queue_that_is_about_to_start_is_not_stopped, nothing_is_left_out_before_the_first_step, opens_renews_itself_and_ends_quietly, ctrl_c_ends_nobody_else, draws_only_what_has_changed, shows_builds_turns_and_why_the_first_one_waits,
          main_that_moves_or_is_uploaded_shows_at_once, goes_on_whatever_happens_to_the_files, follows_the_size_of_the_window, only_reads, leaves_the_terminal_right_after_an_error,
          several_at_once, fits_into_every_window]
 

@@ -94,9 +94,9 @@ function top(view, counts) {
   const notice = view.state === 'stopped'
     ? `<div class="notice" role="alert"><strong>Ouroboros is stopped</strong>${count(waits, 'branch is', 'branches are')} not landed, and nothing works on ${waits === 1 ? 'it' : 'them'}. Start it again in the folder of the project:<code>${safe(startOf(state))}</code></div>`
     : ''
-  return `${notice}<div class="lead"><div class="snake ${view.failed ? 'failed' : view.state}">${ring(progress, view.state === 'working')}${
+  return `${notice}<div class="lead"><div class="snake ${view.snake}">${ring(progress, view.state === 'working')}${
     view.landing ? `<span class="percent number">${Math.round(progress * 100)}%</span>` : ''}</div>
-<div><h1>${headline(view)}</h1>${view.failed ? `<p class="bad">${count(view.failed, 'branch', 'branches')} failed</p>` : ''}
+<div><h1>${headline(view)}</h1>${view.landing?.split ? `<p>${safe(view.landing.split)}</p>` : ''}${view.failed ? `<p class="bad">${count(view.failed, 'branch', 'branches')} failed</p>` : ''}
 <p class="quiet">Main is ${safe(view.main)}, ${uploaded}${view.counted && left !== null ? ` (counted ${view.counted})` : ''}</p></div></div>${numbers(counts)}`
 }
 

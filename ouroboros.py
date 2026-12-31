@@ -554,7 +554,7 @@ def at_work(entries):
 
 def at_rest():
     with SHOWN:
-        for name in ("branches", "steps", "began", "tests", "short"):
+        for name in ("branches", "steps", "began", "tests", "short", "split"):
             NOW.pop(name, None)
         write_status()
 
@@ -583,14 +583,14 @@ def how_it_stands(settings):
     """What status.json says."""
     now, ended = read_json(HOME / "now.json") or {}, history()
     queue = waiting()
-    # One that has just ended is no more at work, even if the queue still tidies up behind it.
-    at_it = [each for each in now.get("branches", ()) if any(entry["branch"] == each["branch"] and entry["commit"] == each["commit"] for entry in queue)]
+    # One that has just ended is no more at work, even if the queue still tidies up behind it. Before the first step they still wait.
+    at_it = [each for each in now.get("branches", ()) if now.get("steps") and any(entry["branch"] == each["branch"] and entry["commit"] == each["commit"] for entry in queue)]
     busy = {each["branch"] for each in at_it}
     took = [old["seconds"] for old in ended if old["state"] == "landed" and old.get("tip") and old["seconds"]][:10]
     return {
         "written": time.time(),
         "alive": now.get("alive"),
-        "now": {"branches": at_it, "began": now["began"], "steps": now["steps"], "tests": now.get("tests"), "short": now.get("short")} if busy and now.get("steps") else None,
+        "now": {"branches": at_it, "began": now["began"], "steps": now["steps"], "tests": now.get("tests"), "short": now.get("short"), "split": now.get("split")} if busy else None,
         "waiting": [{**{key: entry[key] for key in ("branch", "title", "worker", "commit")}, "since": entry["at"], "held": entry.get("held"), "again": entry.get("again"),
                      "first": settings.first.why if branch_goes_first(settings, entry["commit"]) else None}
                     for entry in queue if entry["branch"] not in busy],
@@ -1902,6 +1902,7 @@ def land(entries):
             for entry in plain:
                 hold(entry, str(problem))
         else:       # a file in the way of one must not hold up the others
+            begins_again("A file was in the way, now in parts")
             one_by_one(plain[:1], plain[1:])
     except Out as problem:
         if not log.exists() or not log.stat().st_size:      # nothing had run yet
@@ -1912,7 +1913,14 @@ def land(entries):
             finish(ready[0], "failed", str(problem) + unsure, problem.step, problem.reason, log=str(log))
             return
         say("  not good together: in two halves")
+        begins_again(f"Not good together, now {'one by one' if len(plain) == 2 else 'in halves'}")
         one_by_one(plain[:len(plain) // 2], plain[len(plain) // 2:])
+
+
+def begins_again(why):
+    """For whoever looks: the parts start with the first step. It is said until all of them have ended; of a half that is split once more, the first reason stays."""
+    with SHOWN:
+        NOW.setdefault("split", why)
 
 
 def one_by_one(*parts):
@@ -2061,8 +2069,9 @@ def clock(seconds):
 
 
 def is_stopped(status):
-    """Something is to be done, and whoever does it gives no sign of life."""
-    return bool(status["now"] or status["waiting"]) and time.time() - (status["alive"] or 0) > ALIVE
+    """Something is to be done, and whoever does it gives no sign of life. A hand-in starts the queue, so it counts as one while nothing lands."""
+    signs = [status["alive"] or 0, *(each["since"] for each in status["waiting"] if not status["now"])]
+    return bool(status["now"] or status["waiting"]) and time.time() - max(signs) > ALIVE
 
 
 def builds():

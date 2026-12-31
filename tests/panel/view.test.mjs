@@ -21,6 +21,39 @@ test('stopped by the rule of the queue: work, and no sign of life for more than 
   assert.equal(viewOf(status({ now: now([step('rebase', T)]) }), T).state, 'stopped')
 })
 
+test('a branch handed in to an idle queue: it is about to start, and stopped only if it does not within 20 seconds', () => {
+  const seen = (more) => viewOf(status(more), T).state
+  const since = (...all) => all.map((seconds) => ({ ...one, since: T - seconds }))
+  assert.equal(seen({ waiting: since(0) }), 'waiting')
+  assert.equal(seen({ waiting: since(20) }), 'waiting')
+  assert.equal(seen({ waiting: since(21) }), 'stopped')
+  assert.equal(seen({ waiting: since(500, 1) }), 'waiting', 'the newest one starts it')
+  assert.equal(seen({ waiting: since(1), alive: T - 900 }), 'waiting', 'it was killed long ago, and starts again')
+  assert.equal(seen({ waiting: since(500, 21), alive: T - 900 }), 'stopped')
+  assert.equal(seen({ waiting: since(1), alive: T - 900, now: now([step('build', T - 950)]) }), 'stopped', 'a landing that was cut off')
+  assert.equal(barOf({ problem: null, status: status({ waiting: since(1) }) }, T).text, '🐍 1 waiting to land')
+})
+
+test('the snake is red for a failure only while nothing lands or waits', () => {
+  const failed = [result('a/x', 'failed', 5)]
+  const snake = (more) => viewOf(status({ results: failed, ...more }), T).snake
+  const landing = now([step('build', T - 5)])
+  assert.equal(snake({}), 'failed')
+  assert.equal(snake({ alive: T, now: landing }), 'working')
+  assert.equal(snake({ alive: T, waiting: [one] }), 'waiting', 'between two landings it does not turn red for a second')
+  assert.equal(snake({ alive: T - 100, now: landing }), 'stopped')
+  assert.equal(snake({ results: [] }), 'empty')
+  assert.equal(viewOf(status({ results: failed, alive: T, now: landing }), T).failed, 1, 'the line about it stays')
+})
+
+test('says why the ring falls back after a split, and only while something lands', () => {
+  const landing = { ...now([step('rebase', T)]), split: 'Not good together, now one by one' }
+  const split = (more) => viewOf(status({ now: landing, ...more }), T).landing.split
+  assert.equal(split({ alive: T }), 'Not good together, now one by one')
+  assert.equal(split({ alive: T - 100 }), null, 'stopped')
+  assert.equal(split({ alive: T, now: now([step('rebase', T)]) }), null, 'an older queue does not say it')
+})
+
 test('red until the same branch has landed', () => {
   const failed = (...results) => viewOf(status({ results }), T).failed
   assert.equal(failed(result('a/x', 'failed', 5)), 1)

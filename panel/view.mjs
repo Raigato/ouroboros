@@ -41,7 +41,9 @@ const firstOf = (is, reason) => (is ? `goes first${reason ? `: ${reason}` : ''}`
 
 export function viewOf(status, time) {
   const { now, waiting, results } = status
-  const stopped = Boolean(now || waiting.length) && time - (status.alive ?? 0) > ALIVE
+  // A hand-in starts the queue, so it counts as a sign of life while nothing lands.
+  const signs = [status.alive ?? 0, ...(now ? [] : waiting.map((each) => each.since ?? 0))]
+  const stopped = Boolean(now || waiting.length) && time - Math.max(...signs) > ALIVE
   // The newest first, so a landing seen before a failure of the same branch came after it.
   const landed = new Set()
   const lately = results.map((result) => {
@@ -64,14 +66,18 @@ export function viewOf(status, time) {
         state: at === present ? 'now' : at > present ? 'to come' : reached.includes(name) ? 'done' : 'not needed'
       })),
       step: STEPS[present] ?? 'rebase',
+      split: !stopped && now.split ? now.split : null,
       tests: now.tests?.all && STEPS[present] === 'tests' ? now.tests : null,
       took: clock(until - now.began),
       usual: status.usual_seconds ? clock(status.usual_seconds) : null,
       progress: progressOf(now, status.usual_seconds, until)
     }
   }
+  const state = stopped ? 'stopped' : landing ? 'working' : waiting.length ? 'waiting' : 'empty'
   return {
-    state: stopped ? 'stopped' : landing ? 'working' : waiting.length ? 'waiting' : 'empty',
+    state,
+    // As in the status bar, an older failure does not color what goes on now: its line stays.
+    snake: failed && state === 'empty' ? 'failed' : state,
     failed,
     landing,
     waiting: waiting.map((each) => ({

@@ -3,6 +3,7 @@
     python tests/check_queue.py [words]     only the cases whose names have one of the words"""
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -59,6 +60,44 @@ def red_among_three(p):
     result = result_of(p, "red")
     assert result["step"] == "tests" and result["reason"] == "1 of 4 failed" and "Rules.One" in Path(result["log"]).read_text("utf-8"), result
     assert "in two halves" in p.log()
+
+
+def what_is_shown_from_the_first_hand_in_to_the_end(p):
+    """Never stopped, never empty while something waits, and why it begins again after a split."""
+    p.worker("slow", {"source/slow": "", "data/s.txt": "s\n"})
+    p.worker("good", {"data/good.txt": "g\n"})
+    p.worker("red", {"data/broken": "x\n"})
+    p.queue("status")
+    seen, ended = [], threading.Event()
+
+    def look():
+        while not ended.is_set():
+            status = p.status()
+            if not seen or status != seen[-1][1]:
+                seen.append((time.time(), status))
+            time.sleep(0.01)
+    looks = threading.Thread(target=look)
+    looks.start()
+    try:
+        p.queue("hand-in", "slow")
+        p.until(p.builds)       # so that the two others are tried together
+        for name in ("good", "red"):
+            p.queue("hand-in", name)
+        codes = [p.queue("wait", name)[0] for name in ("slow", "good", "red")]
+        p.until(lambda: len(p.status()["results"]) == 3)
+    finally:
+        ended.set()
+        looks.join()
+    assert codes == [0, 0, 1], p.log()
+    seen = seen[next(place for place, (_, status) in enumerate(seen) if status["waiting"]):]
+    for at, status in seen:
+        sign = max(status["alive"] or 0, *(each["since"] for each in status["waiting"]), 0) if not status["now"] else status["alive"]
+        assert not (status["now"] or status["waiting"]) or at - sign < 20, f"stopped: {status}"
+        assert status["now"] or status["waiting"] or len(status["results"]) == 3, f"nothing to do: {status}"
+    landings = [([each["branch"] for each in status["now"]["branches"]], status["now"]["split"]) for _, status in seen if status["now"]]
+    why = "Not good together, now one by one"
+    assert all(split is None for branches, split in landings if branches == ["slow"]), landings
+    assert (["good", "red"], None) in landings and (["good"], why) in landings and (["red"], why) in landings, landings
 
 
 def red_build_and_docs(p):
@@ -308,7 +347,7 @@ def a_new_program_takes_over(p):
     assert log.index("the queue starts anew") < log.index("behind: landed"), log
 
 
-CASES = [red_among_three, crash_while_building, branch_with_merges, files_in_the_main_checkout, many_starts_and_taking_out, two_at_once, conflict, red_build_and_docs,
+CASES = [red_among_three, what_is_shown_from_the_first_hand_in_to_the_end, crash_while_building, branch_with_merges, files_in_the_main_checkout, many_starts_and_taking_out, two_at_once, conflict, red_build_and_docs,
          crash_while_moving, outdated_generated_file, main_moves_meanwhile, titles, tests_are_counted_and_none_is_left_out, settings_come_with_the_branch,
          busy_build_is_tried_again, a_few_lines_are_enough, a_new_program_takes_over, waits_for_memory]
 
