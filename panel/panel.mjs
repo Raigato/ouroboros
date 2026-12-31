@@ -5,8 +5,9 @@ import { buildsOf, count, countsOf, short, startOf, turnsOf, viewOf } from './vi
 
 const FEW = 6
 const MISSING = {
-  'no project': ['No project with a landing queue', `Ouroboros shows the projects of Orca on this computer that have a landing queue. A project gets one with its first hand-in, in its folder: <code>python ouroboros.py hand-in</code>`],
-  unchosen: ['Which project?', 'Several projects have a landing queue. Choose one above.'],
+  'no project': ['No project has Ouroboros yet', ''],
+  'no queue': ['Nothing handed in yet', 'Ouroboros is set up in this project. Its landing queue shows here with the first hand-in.'],
+  unchosen: ['Which project?', 'Choose one above. Each bot and each workspace keeps its own.'],
   'no list': ['Orca does not list the projects', 'So nothing can be shown. It is tried again every minute.'],
   unreadable: ['The status file cannot be read', 'It is there, but not in the form this panel knows.']
 }
@@ -62,12 +63,12 @@ function branchLine(each, where, told = true) {
 }
 const opens = (name) => (workerOf(name) ? ' opens' : '')
 
-/** Which project is shown. With a single one there is nothing to choose. */
+/** Which project is shown, of those that have Ouroboros. With a single one there is nothing to choose. */
 function picker({ projects = [], project }) {
   if (projects.length < 2) return projects.length ? `<p class="quiet">${safe(projects[0].name)}</p>` : ''
   const elsewhere = projects.filter((each) => each.bad && each.id !== project).map((each) => each.name)
   const note = elsewhere.length ? `Something is wrong in ${elsewhere.join(', ')}` : ''
-  return `<label class="quiet" for="pick">Project</label><select id="pick">${project ? '' : '<option value="" selected disabled>Choose a project</option>'}${
+  return `<label class="quiet" for="pick">Project</label><select id="pick" title="Each bot and each workspace keeps its own">${project ? '' : '<option value="" selected disabled>Choose a project</option>'}${
     projects.map((each) => `<option value="${safe(each.id)}"${each.id === project ? ' selected' : ''}>${safe(each.name)}${each.bad ? ' (!)' : ''}</option>`).join('')}</select>${
     note ? `<span class="mark" role="img" aria-label="${safe(note)}" title="${safe(note)}">!</span>` : ''}`
 }
@@ -247,6 +248,11 @@ document.addEventListener('keydown', (event) => {
 })
 
 const take = (next) => {
+  // Another bot or workspace may be open now, with another project: the log is not from there.
+  if (state && next.project !== state.project) {
+    all = false
+    if (back) closeLog()
+  }
   state = next
   show()
 }

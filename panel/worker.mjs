@@ -17,6 +17,8 @@ const LOOK_AROUND = 60000
 /** Of the files beside the tickets: a ticket itself, why the first one waits, and the mark of the last start. A ticket that is held open may tell of its
  *  own beginning only later. */
 const SHOWS = /(^|[\\/])(\d{19}-\d+|why|last)$/
+/** How many bots and workspaces keep their choice. Beyond that the one that chose longest ago is forgotten. */
+const KEPT = 200
 /** How whoever belongs to another project is called. */
 const OTHERS = 'Another project'
 
@@ -29,9 +31,10 @@ function isSame(one, other) {
 }
 
 export default function activate(orca) {
-  let projects = [] // with a queue: id, name, folder of the queue, and whether something is wrong there
+  let projects = [] // with Ouroboros: id, name, folder of the queue, and whether something is wrong there
   let around = 0
   let trouble = null
+  let place = null // the bot or workspace that is open in Orca, by its id: each keeps its own choice
   let chosen = null
   let state = { problem: 'no project', status: null }
   let about = { call: null, tickets: null, turns: [] }
@@ -89,7 +92,7 @@ export default function activate(orca) {
     }, true)
   }
 
-  /** What the panel gets. It never hears of the projects without a queue, nor of the ids of workspaces and terminals. */
+  /** What the panel gets. It never hears of the projects without Ouroboros, nor of the ids of workspaces and terminals. */
   const shown = () => ({
     ...state, call: about.call, first: about.first ?? null, builds, turns: turns.map((kind) => ({ ...kind, tickets: kind.tickets.map(forPanel) })), lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad })),
     workers: Object.fromEntries([...workers].map(([name, { title }]) => [name, { title }]))
@@ -101,7 +104,7 @@ export default function activate(orca) {
     return { ...each, worker: known && !isSame(known, folder) ? null : each.worker }
   }
 
-  /** The projects of this computer that have a queue. */
+  /** The projects of this computer that have Ouroboros: its settings are there, or its queue already. */
   async function lookAround() {
     around = Date.now()
     let listed
@@ -116,17 +119,56 @@ export default function activate(orca) {
     for (const { id, name, kind, hostId, path: checkout, hidden } of listed) {
       if (kind !== 'git' || hostId !== 'local' || hidden) continue
       const folder = await queueFolder(checkout).catch(() => null)
-      if (!folder || !(await stat(path.join(folder, 'status.json')).catch(() => null))) continue
+      const has = (...file) => stat(path.join(...file)).then((found) => found.isFile(), () => false)
+      if (!folder || !((await has(folder, 'status.json')) || (await has(checkout, 'ouroboros.toml')))) continue
       const view = await readStatus(folder).then((status) => viewOf(status, Date.now() / 1000), () => null)
       found.push({ id, name, folder, bad: Boolean(view && (view.failed || view.state === 'stopped')) })
     }
     projects = found
   }
 
-  /** The one that was chosen, or the only one there is. */
+  /** Which bot or workspace is open. A bot is a workspace too: its folder. Without an answer it is the one from before. */
+  async function lookWhere() {
+    try {
+      place = (await orca.host.call('workspace.readContext'))?.workspaceId ?? null
+    } catch (error) {
+      orca.log(`workspace.readContext: ${error.message}`)
+    }
+  }
+
+  /** The choices, by the id of the bot or workspace: the id of the project. The oldest is the first. */
+  async function choices() {
+    const kept = await orca.settings.get('choices')
+    return new Map(kept && typeof kept === 'object' ? Object.entries(kept) : [])
+  }
+
+  async function remember(kept, id) {
+    kept.delete(place)
+    kept.set(place, id)
+    await orca.settings.set('choices', Object.fromEntries([...kept].slice(-KEPT)))
+  }
+
+  /** The project that the open workspace belongs to, if it has Ouroboros. */
+  async function projectHere() {
+    if (!place || projects.length < 2) return null
+    const { workspaces } = await orca.host.call('workspace.list').catch(() => ({ workspaces: [] }))
+    const id = workspaces.find((each) => each.id === place)?.projectId
+    return projects.find((each) => each.id === id) ?? null
+  }
+
+  /** What was chosen here; else the project of the workspace, the one that was chosen last anywhere, or the only one there is. */
   async function choose() {
-    const id = await orca.settings.get('project')
-    chosen = projects.find((each) => each.id === id) ?? (projects.length === 1 ? projects[0] : null)
+    const named = (id) => projects.find((each) => each.id === id)
+    const kept = await choices()
+    let next = named(kept.get(place)) ?? (await projectHere())
+    if (!next) {
+      next = named(await orca.settings.get('project'))
+      // From now on it stays here, whatever is chosen elsewhere. A choice whose project is gone is kept, as it may come back.
+      if (next && place && !kept.has(place)) await remember(kept, next.id)
+    }
+    next ??= projects.length === 1 ? projects[0] : null
+    if (next?.id !== chosen?.id) met = 0
+    chosen = next
     about = chosen ? await readAbout(chosen.folder) : { call: null, tickets: null, turns: [] }
   }
 
@@ -137,9 +179,9 @@ export default function activate(orca) {
     }
     const found = await stat(path.join(chosen.folder, 'status.json')).catch(() => null)
     if (!found) {
+      if (date !== null) around = 0 // It was there: perhaps Ouroboros has been removed.
       date = null
-      around = 0
-      state = { problem: 'no project', status: null }
+      state = { problem: 'no queue', status: null }
       return
     }
     if (found.mtimeMs === date) return
@@ -227,6 +269,7 @@ export default function activate(orca) {
     looking = looking.then(async () => {
       if (ended) return
       if (Date.now() - around >= LOOK_AROUND) await lookAround()
+      await lookWhere()
       await choose()
       if (ended) return
       follow(chosen?.folder ?? null)
@@ -253,9 +296,15 @@ export default function activate(orca) {
     return shown()
   })
   orca.panels.handle('project.choose', async ({ id }) => {
-    if (!projects.some((each) => each.id === id)) throw new Error('This project is not in the list any more.')
-    await orca.settings.set('project', id)
-    met = 0
+    // After the look that may be going on, as that can write a choice too.
+    const written = looking.then(async () => {
+      if (!projects.some((each) => each.id === id)) throw new Error('This project is not in the list any more.')
+      await lookWhere()
+      if (place) await remember(await choices(), id)
+      await orca.settings.set('project', id)
+    })
+    looking = written.catch(() => {})
+    await written
     await look()
     return shown()
   })
@@ -281,12 +330,14 @@ export default function activate(orca) {
     return readLog(chosen.folder, result.log)
   })
   const settings = orca.settings.onDidChange(look)
+  const moves = orca.events.on('workspace.changed', () => { look() }) // Another bot or workspace is open.
   const timer = setInterval(look, LOOK)
   look()
 
   stop = async () => {
     ended = true
     settings.dispose()
+    moves.dispose()
     clearInterval(timer)
     clearTimeout(soon)
     watcher?.close()

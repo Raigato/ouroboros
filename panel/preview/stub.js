@@ -76,14 +76,23 @@ const WORKERS = {
 }
 const SEVERAL = [{ id: 'one', name: 'shop', bad: false }, { id: 'two', name: 'warehouse', bad: true }]
 const name = wanted.get('state')
+// Two bots, each with its own choice.
+STATES.here = STATES.working
+STATES.there = { ...base, alive: T, main: '4c1e8d0', not_uploaded: 0, waiting: [entry('shelf-numbers', 'Shelves are numbered by hall and row', { since: T - 40, held: null, again: null })],
+  results: [ended(21, 9, 'landed', 'pick-lists', 'Pick lists follow the way through the halls'), ended(44, 66, 'landed', 'label-size', 'Labels fit the small boxes too')] }
+const CHOICE = { several: 'one', here: 'one', there: 'two' }
+const FINE = SEVERAL.map((each) => ({ ...each, bad: false }))
 window.orca = {
   plugin: {
     on: () => ({ dispose() {} }),
     request: async (what) => what === 'worker.open' ? { opened: true } : what === 'log.get'
       ? { path: failure.log, cut: true, text: 'ok      orders/two-parcels\nFAILED  orders/voucher-once\n  expected 41.00, got 36.00\nFAILED  orders/voucher-total\n  expected 120.40, got 117.60\n797 passed, 2 failed' }
       : name === 'none' ? { problem: 'no project', status: null, builds: [], projects: [], project: null }
-      : name === 'choose' ? { problem: 'unchosen', status: null, builds: [], projects: SEVERAL, project: null }
-      : { problem: null, call: 'python ouroboros.py', projects: name === 'several' ? SEVERAL : SEVERAL.slice(0, 1), project: 'one', builds: BUILDS[name] ?? [], first: FIRST, turns: TURNS[name] ? [TURNS[name]] : [], workers: name === 'several' ? {} : WORKERS, lack: name === 'builds' ? 'memory is short' : null, status: STATES[name === 'log' ? 'failed' : name] }
+      : name === 'choose' || name === 'list' ? { problem: 'unchosen', status: null, builds: [], projects: name === 'list' ? [...FINE, { id: 'three', name: 'delivery', bad: false }] : SEVERAL, project: null }
+      : name === 'fresh' ? { problem: 'no queue', status: null, builds: [], projects: FINE, project: 'two' }
+      : { problem: null, call: 'python ouroboros.py', projects: name === 'several' ? SEVERAL : CHOICE[name] ? FINE : SEVERAL.slice(0, 1), project: CHOICE[name] ?? 'one', builds: BUILDS[name] ?? [], first: FIRST, turns: TURNS[name] ? [TURNS[name]] : [], workers: name === 'several' ? {} : WORKERS, lack: name === 'builds' ? 'memory is short' : null, status: STATES[name === 'log' ? 'failed' : name] }
   }
 }
+// A picture cannot show the list that the system opens, so it stands open in the page.
+if (name === 'list') setTimeout(() => { document.querySelector('#pick').size = 4 }, 300)
 if (name === 'log') setTimeout(() => document.querySelector('button[data-branch]').click(), 300)

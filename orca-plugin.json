@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ouroboros",
   "name": "Ouroboros",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Shows the landing queue of a project: what lands now, what waits, how the last branches ended, and which workers build. A click on a worker opens it.",
   "icon": "icon.png",
   "engines": {
@@ -31,11 +31,12 @@
         "tooltip": "Ouroboros, the landing queue"
       }
     ],
+    "events": [{"on":"workspace.changed"}],
     "settings": [
       {
         "key": "project",
         "title": "Project",
-        "description": "Written by the panel, where you choose the project. This is its id in Orca; empty means that none was chosen.",
+        "description": "Written by the panel: the project that was chosen last, by its id in Orca. A bot or workspace without a choice of its own begins with it; empty means that none was chosen.",
         "type": "string",
         "default": ""
       }

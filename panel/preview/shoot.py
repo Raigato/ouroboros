@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 PAGE = HERE / "page.html"
-HEIGHTS = {"working": 720, "waiting": 640, "failed": 720, "retry": 700, "empty": 480, "stopped": 860, "log": 480, "none": 260, "choose": 220, "several": 700, "builds": 900, "turns": 1000, "both": 1100, "waits": 760, "measures": 680, "first": 1800, "runs": 860, "busy": 620, "readme": 1120}
+HEIGHTS = {"working": 720, "waiting": 640, "failed": 720, "retry": 700, "empty": 480, "stopped": 860, "log": 480, "none": 160, "choose": 220, "list": 300, "fresh": 220, "bots": 620, "several": 700, "builds": 900, "turns": 1000, "both": 1100, "waits": 760, "measures": 680, "first": 1800, "runs": 860, "busy": 620, "readme": 1120}
 BROWSERS = ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
             "/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
 LIGHT = "--orca-background:#fff;--orca-foreground:#1c1c1c;--orca-muted-foreground:#666;--orca-secondary:#f4f4f4;--orca-accent:#eaeaea;--orca-border:#dcdcdc;--orca-ring:#777;"
@@ -28,6 +28,7 @@ TAB = """<body style='margin:0;background:#fff;color:#444;display:flex;align-ite
 <svg width=96 viewBox='0 0 48 48' fill=currentColor><path d='PATH'/></svg>
 <svg width=18 viewBox='0 0 48 48' fill=currentColor><path d='PATH'/></svg>"""
 WIDTHS = (300, 230)     # a usual sidebar, and a very narrow one
+BOTS = (("here", "With the bot Shopkeeper open"), ("there", "With the bot Packer open"))     # each has its own choice
 
 
 def shoot(browser, page, picture, width, height, profile, sharp=1):
@@ -50,12 +51,15 @@ def main():
             height, widths = HEIGHTS[state], (450,) if state == "readme" else WIDTHS
             frames = "".join(f"<iframe src='page.html?state={state}&theme={theme}' style='border:0;width:{width}px;height:{height}px'></iframe>"
                              for theme in ("light", "dark") for width in widths)
+            if state == "bots":
+                frames = "".join(f"<div style='color:#fff;font:13px system-ui'><p style='margin:6px'>{title}</p><iframe src='page.html?state={each}&theme={theme}' "
+                                 f"style='border:0;width:300px;height:{height - 30}px'></iframe></div>" for theme in ("light", "dark") for each, title in BOTS)
             both = HERE / "both.html"
             both.write_text(f"<body style='margin:0;display:flex;gap:8px;background:#888'>{frames}", "utf-8")
             if state == "readme":       # sharp also on screens with a high resolution
                 shoot(browser, both.as_uri(), ROOT / "docs/panel.png", 2 * 450 + 8, height, profile, 2)
             else:
-                shoot(browser, both.as_uri(), pictures / f"{state}.png", 2 * sum(WIDTHS) + 24, height, profile)
+                shoot(browser, both.as_uri(), pictures / f"{state}.png", 4 * 300 + 24 if state == "bots" else 2 * sum(WIDTHS) + 24, height, profile)
         if not sys.argv[1:]:
             both.write_text(ICON, "utf-8")
             shoot(browser, both.as_uri(), ROOT / "icon.png", 256, 256, profile)

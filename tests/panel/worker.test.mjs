@@ -69,7 +69,7 @@ test('says what is missing', async () => {
   assert.equal((await worker.request('status.get')).problem, null)
 })
 
-test('offers only projects of this computer that are shown and have a queue, and takes a single one by itself', async () => {
+test('offers only projects of this computer that are shown and have Ouroboros, and takes a single one by itself', async () => {
   await write(status({}))
   for (const name of ['far', 'hidden', 'plain']) await another(name, status({}))
   await start([project('game'), project('empty'), project('far', { hostId: 'ssh:x' }), project('hidden', { hidden: true }), project('plain', { kind: 'folder' })])
@@ -364,4 +364,142 @@ test('says why the first one waits, by the ticket it is about, and not if that c
   await writeFile(path.join(folder, 'start', 'why'), JSON.stringify({ ticket: name(1), why: 'it is big' }))
   await writeFile(path.join(folder, name(2)), `${path.join(root, 'second')}|False|12:12|3`)
   assert.equal(await why(), null, 'somebody of another project is there')
+})
+
+/** Orca with a bot or workspace open, which `open` changes as a click in the sidebar does. The settings are what an earlier run left. */
+async function inOrca(open, projects, settings = {}, workspaces = []) {
+  const context = (id) => id && { workspaceId: id, branch: '', displayName: id, terminals: [] }
+  let now = open
+  worker = await mountWorker(main, { host: mockHost({ settings, results: {
+    'project.list': () => ({ projects, truncated: false }), 'workspace.readContext': () => context(now),
+    'workspace.list': () => ({ workspaces: workspaces.map(([id, projectId]) => ({ id, kind: projectId ? 'worktree' : 'folder', name: id, projectId, path: `/w/${id}`, branch: null, hostId: 'local' })), truncated: false })
+  } }) })
+  return {
+    chosen: async () => (await worker.request('status.get')).project,
+    choose: (name) => worker.request('project.choose', { id: `id-${name}` }),
+    go: async (id) => {
+      now = id
+      await worker.emit('workspace.changed', { context: context(id) })
+    }
+  }
+}
+async function three() {
+  await write(status({}))
+  await another('second', status({ main: 'ccccccc' }))
+  await another('third', status({ main: 'ddddddd' }))
+  return [project('game'), project('second'), project('third')]
+}
+
+test('each bot and each workspace keeps its own project, also after a restart', async () => {
+  const projects = await three()
+  let orca = await inOrca('folder:one', projects)
+  await orca.choose('second')
+  await orca.go('folder:two')
+  await orca.choose('game')
+  await orca.go('identity:side')
+  await orca.choose('third')
+  const each = async () => {
+    const found = []
+    for (const id of ['folder:one', 'folder:two', 'identity:side']) {
+      await orca.go(id)
+      found.push(await orca.chosen())
+    }
+    return found
+  }
+  assert.deepEqual(await each(), ['id-second', 'id-game', 'id-third'])
+  const kept = worker.host.data().settings
+  assert.ok(!JSON.stringify(kept).includes(path.basename(root)), 'no folder is written down')
+  await worker.deactivate()
+  orca = await inOrca('folder:two', projects, kept)
+  assert.equal(await orca.chosen(), 'id-game')
+  assert.deepEqual(await each(), ['id-second', 'id-game', 'id-third'])
+})
+
+test('tells the open panel and the status bar at once when another bot is opened', async () => {
+  const orca = await inOrca('folder:one', await three())
+  await orca.choose('second')
+  await orca.go('folder:two')
+  await orca.choose('third')
+  const before = Date.now()
+  await orca.go('folder:one')
+  await until(() => worker.posts.at(-1).payload.project === 'id-second')
+  assert.equal(worker.posts.at(-1).payload.status.main, 'ccccccc')
+  assert.ok(Date.now() - before < 2000, 'not only the look every five seconds')
+})
+
+test('without a choice: the project of the workspace, else the last chosen one, which then stays there', async () => {
+  const orca = await inOrca('folder:one', await three(), {}, [['identity:side', 'id-third'], ['identity:bare', 'id-without'], ['folder:one', null]])
+  assert.equal(await orca.chosen(), null)
+  await orca.go('identity:side')
+  assert.equal(await orca.chosen(), 'id-third')
+  await orca.go('folder:one')
+  await orca.choose('second')
+  for (const id of ['folder:two', 'identity:bare', null]) {
+    await orca.go(id)
+    assert.equal(await orca.chosen(), 'id-second', `in ${id}`)
+  }
+  await orca.go('identity:side')
+  assert.equal(await orca.chosen(), 'id-third', 'its own project comes before the last chosen one')
+  await orca.choose('game')
+  await orca.go('folder:two')
+  assert.equal(await orca.chosen(), 'id-second', 'a choice elsewhere changes nothing here')
+  await orca.go('identity:side')
+  assert.equal(await orca.chosen(), 'id-game', 'a choice comes before its own project')
+})
+
+test('takes over the one choice of an older panel', async () => {
+  const orca = await inOrca('folder:one', await three(), { project: 'id-second' })
+  assert.equal(await orca.chosen(), 'id-second')
+})
+
+test('a remembered project that is gone or has no Ouroboros any more gives way to the default, and comes back', async () => {
+  const projects = await three()
+  let orca = await inOrca('folder:one', projects)
+  await orca.choose('second')
+  await orca.go('folder:two')
+  await orca.choose('third')
+  await orca.go('folder:one')
+  await rename(path.join(root, 'second', '.git', 'ouroboros'), path.join(root, 'aside'))
+  let got = await worker.request('status.get')
+  assert.deepEqual([got.project, got.problem, got.status.main], ['id-third', null, 'ddddddd'])
+  assert.deepEqual(got.projects.map((each) => each.name), ['game', 'third'])
+  await rename(path.join(root, 'aside'), path.join(root, 'second', '.git', 'ouroboros'))
+  assert.equal(await orca.chosen(), 'id-second')
+  const kept = worker.host.data().settings
+  await worker.deactivate()
+  orca = await inOrca('folder:one', projects.slice(0, 1), kept) // Orca does not know the others any more.
+  assert.equal(await orca.chosen(), 'id-game')
+  await worker.deactivate()
+  await inOrca('folder:one', [], kept)
+  got = await worker.request('status.get')
+  assert.deepEqual([got.project, got.problem], [null, 'no project'])
+})
+
+test('a project is offered once Ouroboros is set up there, without a restart and before the first hand-in', async () => {
+  await write(status({}))
+  await mkdir(path.join(root, 'fresh', '.git'), { recursive: true })
+  const orca = await inOrca('folder:one', [project('game'), project('fresh')])
+  const names = async () => (await worker.request('status.get')).projects.map((each) => each.name)
+  assert.deepEqual(await names(), ['game'])
+  await writeFile(path.join(root, 'fresh', 'ouroboros.toml'), 'main = "main"\n')
+  assert.deepEqual(await names(), ['game', 'fresh'])
+  await orca.choose('fresh')
+  assert.deepEqual([await orca.chosen(), (await worker.request('status.get')).problem], ['id-fresh', 'no queue'])
+  await another('fresh', status({ main: 'eeeeeee' }))
+  assert.equal((await worker.request('status.get')).status.main, 'eeeeeee')
+})
+
+test('without an answer about the open workspace the choice from before stays', async () => {
+  const orca = await inOrca('folder:one', await three())
+  await orca.choose('second')
+  worker.host.respond('workspace.readContext', () => { throw new Error('not now') })
+  assert.equal(await orca.chosen(), 'id-second')
+})
+
+test('does not keep the choices of bots and workspaces without end', async () => {
+  const many = Object.fromEntries(Array.from({ length: 200 }, (_, at) => [`folder:${at}`, 'id-game']))
+  const orca = await inOrca('folder:new', await three(), { choices: many })
+  await orca.choose('second')
+  const kept = Object.keys(worker.host.data().settings.choices)
+  assert.deepEqual([kept.length, kept[0], kept.at(-1)], [200, 'folder:1', 'folder:new'])
 })
