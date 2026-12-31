@@ -102,6 +102,28 @@ A coding agent can do all of this for you: see [the skill](#the-skill).
 
 Nothing has to run all the time. The first `hand-in` starts the queue in the background, and it ends when nothing waits. If it is killed, for example with the computer, main is whole, and the next command goes on where it was.
 
+## Claude Code in auto mode
+
+In [auto mode](https://code.claude.com/docs/en/auto-mode-config) a safety check looks at what an agent does. It may stop a hand-in, because a yes that another agent passed on may not count as yours. A narrow allow rule in your Claude settings is meant to prevent that; by its documentation, Claude Code goes by such rules before the check runs:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(python scripts/ouroboros.py hand-in:*)",
+      "PowerShell(python scripts/ouroboros.py hand-in:*)"
+    ]
+  }
+}
+```
+
+This is your choice, not a needed step, and an agent must not add the rule by itself.
+
+- **The command:** write it in the rule just as your agents call it, with the path of your copy of `ouroboros.py`. The agent runs it alone, without `cd`, `&&` or a pipe, and commits in a separate command before it.
+- **What changes:** the rule covers only `hand-in`. The queue still checks everything before it lands, but nobody asks you before a hand-in any more. So tell your agents when they may hand in.
+- **Where it stands:** in `~/.claude/settings.json` it counts for every project on your computer. Narrower is `.claude/settings.local.json` in the project, which is only for you. On Windows each worktree needs that file for itself. In `.claude/settings.json`, committed, it counts for everybody who works on the project and trusts its folder in Claude Code.
+- **What it trusts:** the rule looks at the command, not at the file, so an agent that can edit `ouroboros.py` in its checkout can change what the allowed command does.
+
 ## The live view
 
 `status --watch` renews itself every second, in place, and Ctrl+C ends it with the terminal as it was. It follows the size of the window: in a low one the branches that have ended go first, then the ends of the longest lists, which say how many more there are.

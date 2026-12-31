@@ -91,6 +91,8 @@ The first landing takes as long as a first build, and a minute more. If your too
 
 Tell the person in a few lines what was set up, that the trial landed, and the two or three commands they need.
 
+If they use Claude Code in auto mode, its safety check may stop agents from handing in. Say that an allow rule is meant to prevent that, and that nobody asks them before a hand-in then. Point them to https://github.com/Raigato/ouroboros#claude-code-in-auto-mode, and leave the choice with them. Never add the rule yourself.
+
 ## 6. The panel, if they use Orca
 
 Only if the command `orca` is there. Say that there is a panel for Orca that shows the queue and opens a worker by a click, and ask whether they want it. It is not part of this skill but of the repository of Ouroboros, https://github.com/Raigato/ouroboros. After a clear yes: `orca plugin install Raigato/ouroboros`. Orca then lists what the plugin may do and prints a command that approves it. Show that list, and run the approving command only after a second yes. After a no, do nothing and do not ask again.
