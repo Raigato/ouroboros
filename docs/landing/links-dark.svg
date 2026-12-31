@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="568" viewBox="0 0 400 568">
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;font-size:13px;fill:#9198a1}
+.head{font-size:14px;font-weight:600;fill:#f0f6fc}.box,.ask{fill:#151b23;stroke:#3d444d;stroke-width:1.5}.ask{stroke:#7d8590}
+.good,.bad{fill:#151b23;stroke:#3fb950;stroke-width:2.5}.bad{stroke:#f85149}.way{fill:none;stroke:#7d8590;stroke-width:1.8}.tip{fill:#7d8590}
+.link{stroke:#7d8590;stroke-width:3}.off{stroke:#f85149;stroke-dasharray:5 5}.dot{fill:#151b23;stroke:#f0f6fc;stroke-width:2.5}.dot.off{stroke:#f85149}
+.A{fill:#1f6feb}.B{fill:#9a6700}.C{fill:#8250df}.name{font-size:14px;font-weight:600;fill:#f0f6fc}.on{fill:#ffffff}.out{fill:#f85149}
+.tag{fill:#f0f6fc}.tagged{font-weight:600;fill:#0d1117}.ring{fill:none;stroke:#3fb950;stroke-width:3}</style>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="tip"/></marker></defs>
+<text x="8" y="20" class="head" text-anchor="start">1. Handed in</text>
+<text x="8" y="39" class="" text-anchor="start">Each hangs on the main it began from.</text>
+<line x1="24" y1="130" x2="156" y2="130" class="link "/>
+<line x1="156" y1="130" x2="236" y2="76" class="link "/>
+<line x1="156" y1="130" x2="236" y2="124" class="link "/>
+<line x1="90" y1="130" x2="236" y2="178" class="link "/>
+<circle cx="24" cy="130" r="17" class="dot"/>
+<circle cx="90" cy="130" r="17" class="dot"/>
+<circle cx="156" cy="130" r="17" class="dot"/>
+<text x="156" y="135" class="name " text-anchor="middle">M</text>
+<circle cx="236" cy="76" r="17" class="A"/>
+<text x="236" y="81" class="name on" text-anchor="middle">A</text>
+<circle cx="236" cy="124" r="17" class="B"/>
+<text x="236" y="129" class="name on" text-anchor="middle">B</text>
+<circle cx="236" cy="178" r="17" class="C"/>
+<text x="236" y="183" class="name on" text-anchor="middle">C</text>
+<rect x="125" y="81" width="50" height="24" rx="12" class="tag"/>
+<text x="150" y="98" class="tagged" text-anchor="middle">main</text>
+<text x="262" y="81" class="" text-anchor="start">1st, began at M</text>
+<text x="262" y="129" class="" text-anchor="start">2nd, began at M</text>
+<text x="262" y="183" class="" text-anchor="start">3rd, began before M</text>
+<text x="8" y="240" class="head" text-anchor="start">2. Linked into one chain</text>
+<text x="8" y="259" class="" text-anchor="start">Copies, each on top of the one before. main</text>
+<text x="8" y="277" class="" text-anchor="start">and the branches themselves stay as they are.</text>
+<line x1="24" y1="322" x2="348" y2="322" class="link "/>
+<circle cx="24" cy="322" r="17" class="dot"/>
+<circle cx="90" cy="322" r="17" class="dot"/>
+<text x="90" y="327" class="name " text-anchor="middle">M</text>
+<circle cx="176" cy="322" r="17" class="A"/>
+<text x="176" y="327" class="name on" text-anchor="middle">A′</text>
+<circle cx="262" cy="322" r="17" class="B"/>
+<text x="262" y="327" class="name on" text-anchor="middle">B′</text>
+<circle cx="348" cy="322" r="17" class="C"/>
+<text x="348" y="327" class="name on" text-anchor="middle">C′</text>
+<rect x="65" y="349" width="50" height="24" rx="12" class="tag"/>
+<text x="90" y="366" class="tagged" text-anchor="middle">main</text>
+<circle cx="348" cy="322" r="24" class="ring"/>
+<text x="392" y="366" class="" text-anchor="end">built and tested once, here:</text>
+<text x="392" y="384" class="" text-anchor="end">M + A + B + C</text>
+<text x="8" y="440" class="head" text-anchor="start">3. Landed</text>
+<text x="8" y="459" class="" text-anchor="start">main moves along the chain in one step.</text>
+<line x1="24" y1="502" x2="348" y2="502" class="link "/>
+<circle cx="24" cy="502" r="17" class="dot"/>
+<circle cx="90" cy="502" r="17" class="dot"/>
+<text x="90" y="507" class="name " text-anchor="middle">M</text>
+<circle cx="176" cy="502" r="17" class="A"/>
+<text x="176" y="507" class="name on" text-anchor="middle">A′</text>
+<circle cx="262" cy="502" r="17" class="B"/>
+<text x="262" y="507" class="name on" text-anchor="middle">B′</text>
+<circle cx="348" cy="502" r="17" class="C"/>
+<text x="348" y="507" class="name on" text-anchor="middle">C′</text>
+<rect x="323" y="529" width="50" height="24" rx="12" class="tag"/>
+<text x="348" y="546" class="tagged" text-anchor="middle">main</text>
+</svg>

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="568" viewBox="0 0 400 568">
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;font-size:13px;fill:#59636e}
+.head{font-size:14px;font-weight:600;fill:#1f2328}.box,.ask{fill:#f6f8fa;stroke:#afb8c1;stroke-width:1.5}.ask{stroke:#818b98}
+.good,.bad{fill:#f6f8fa;stroke:#1a7f37;stroke-width:2.5}.bad{stroke:#cf222e}.way{fill:none;stroke:#818b98;stroke-width:1.8}.tip{fill:#818b98}
+.link{stroke:#818b98;stroke-width:3}.off{stroke:#cf222e;stroke-dasharray:5 5}.dot{fill:#f6f8fa;stroke:#1f2328;stroke-width:2.5}.dot.off{stroke:#cf222e}
+.A{fill:#1f6feb}.B{fill:#9a6700}.C{fill:#8250df}.name{font-size:14px;font-weight:600;fill:#1f2328}.on{fill:#ffffff}.out{fill:#cf222e}
+.tag{fill:#1f2328}.tagged{font-weight:600;fill:#ffffff}.ring{fill:none;stroke:#1a7f37;stroke-width:3}</style>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="tip"/></marker></defs>
+<rect x="8.0" y="8" width="188" height="66" rx="8" class="box"/>
+<text x="102" y="28.0" class="head" text-anchor="middle">A, B and C wait</text>
+<text x="102" y="46.0" class="" text-anchor="middle">in the order</text>
+<text x="102" y="64.0" class="" text-anchor="middle">they were handed in</text>
+<polyline points="102,74 102,100" class="way" marker-end="url(#tip)"/>
+<rect x="8.0" y="100" width="188" height="52" rx="8" class="box"/>
+<text x="102" y="122.0" class="head" text-anchor="middle">Link copies onto main</text>
+<text x="102" y="140.0" class="" text-anchor="middle">main → A → B → C</text>
+<polyline points="102,152 102,180" class="way" marker-end="url(#tip)"/>
+<polygon points="102,180 196.0,216.0 102,252 8.0,216.0" class="ask"/>
+<text x="102" y="221.0" class="head" text-anchor="middle">Does one collide?</text>
+<polyline points="102,252 102,288" class="way" marker-end="url(#tip)"/>
+<text x="112" y="273" class="" text-anchor="start">no</text>
+<polyline points="196,216 212,216" class="way" marker-end="url(#tip)"/>
+<text x="176" y="200" class="" text-anchor="start">yes</text>
+<rect x="212.0" y="172" width="164" height="88" rx="8" class="box"/>
+<text x="294" y="194.0" class="head" text-anchor="middle">It is left out</text>
+<text x="294" y="212.0" class="" text-anchor="middle">first in the chain: out</text>
+<text x="294" y="230.0" class="" text-anchor="middle">behind another:</text>
+<text x="294" y="248.0" class="" text-anchor="middle">tried next round</text>
+<polyline points="264,260 264,321 196,321" class="way" marker-end="url(#tip)"/>
+<text x="274" y="312" class="" text-anchor="start">the others go on</text>
+<rect x="8.0" y="288" width="188" height="66" rx="8" class="box"/>
+<text x="102" y="308.0" class="head" text-anchor="middle">Build once, test once</text>
+<text x="102" y="326.0" class="" text-anchor="middle">only the last link,</text>
+<text x="102" y="344.0" class="" text-anchor="middle">which has all in it</text>
+<polyline points="102,354 102,382" class="way" marker-end="url(#tip)"/>
+<polygon points="102,382 196.0,418.0 102,454 8.0,418.0" class="ask"/>
+<text x="102" y="423.0" class="head" text-anchor="middle">All good?</text>
+<polyline points="102,454 102,490" class="way" marker-end="url(#tip)"/>
+<text x="112" y="475" class="" text-anchor="start">yes</text>
+<polyline points="196,418 212,418" class="way" marker-end="url(#tip)"/>
+<text x="176" y="402" class="" text-anchor="start">no</text>
+<polygon points="294,382 376.0,418.0 294,454 212.0,418.0" class="ask"/>
+<text x="294" y="423.0" class="head" text-anchor="middle">More than one?</text>
+<polyline points="294,454 294,490" class="way" marker-end="url(#tip)"/>
+<text x="304" y="475" class="" text-anchor="start">no</text>
+<polyline points="376,418 390,418 390,126 196,126" class="way" marker-end="url(#tip)"/>
+<text x="382" y="364" class="" text-anchor="end">yes: in two halves</text>
+<text x="382" y="98" class="" text-anchor="end">each half starts again,</text>
+<text x="382" y="116" class="" text-anchor="end">one after the other</text>
+<rect x="8.0" y="490" width="188" height="70" rx="8" class="good"/>
+<text x="102" y="512.0" class="head" text-anchor="middle">main moves to the end</text>
+<text x="102" y="530.0" class="" text-anchor="middle">all in the chain land</text>
+<text x="102" y="548.0" class="" text-anchor="middle">in one step</text>
+<rect x="212.0" y="490" width="164" height="70" rx="8" class="bad"/>
+<text x="294" y="512.0" class="head" text-anchor="middle">That branch is out</text>
+<text x="294" y="530.0" class="" text-anchor="middle">with reason and log,</text>
+<text x="294" y="548.0" class="" text-anchor="middle">main does not move</text>
+</svg>

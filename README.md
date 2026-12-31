@@ -2,7 +2,7 @@
 
 A landing queue for one computer. Several people or coding agents work side by side, each in a git worktree of their own. Whoever has finished hands the branch in and goes on. Ouroboros brings it onto main.
 
-It takes one branch after the other, or a few together, and
+It takes one branch after the other, or [a few together](#several-together), and
 
 1. puts a copy of it on top of the newest main,
 2. writes generated files again,
@@ -39,6 +39,28 @@ FILM     now  The picture maker        running for 3:36
 LATELY   landed  12 min ago   saved-carts           79b21d6 A cart is still t..
          landed  47 min ago   price-labels          4c9567e Prices show the t..
 ```
+
+## Several together
+
+Whoever waits when a landing starts goes along, up to four; [`at_once`](docs/settings.md) sets another number. Whoever hands in after that waits for the next round. This is how three land, A, B and C. M is the newest commit on main.
+
+<p>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/landing/flow-dark.svg"><img src="docs/landing/flow-light.svg" width="400" alt="Flowchart: A, B and C wait in the order they were handed in. Copies of them are linked onto main, one on top of the other. One that collides is left out, and the others go on. The last link is built and tested once. If all is good, main moves to the end of the chain in one step. If not, two halves start again, one after the other, down to the one branch that is out."></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/landing/links-dark.svg"><img src="docs/landing/links-light.svg" width="400" alt="The links. 1. Handed in: A and B hang on M, C on an older commit. 2. Linked into one chain: M, A, B, C, built and tested once at C, while main is still at M. 3. Landed: main is at C."></picture>
+</p>
+
+- **Only the end of the chain is built and tested,** as everything is in it. The links in between land without a test of their own.
+- **A branch that collides with main is out.** One that collides only with another branch in the chain is tried in the next round. The queue tells them apart by the place: only the first of a chain stands on main alone, so whoever collides further back gets another turn.
+- **One bad branch costs more runs:** with three, up to five instead of one.
+
+<details>
+<summary>The five runs if B is the bad one</summary>
+
+The three are split into A, and B with C. A lands. B and C are not good together either, so each is tried alone: B is out, and C lands on A.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/landing/split-dark.svg"><img src="docs/landing/split-light.svg" width="400" alt="The runs: 1. A, B and C, not good. 2. A, good, lands. 3. B and C on A, not good. 4. B on A, not good, out. 5. C on A, good, lands. Afterwards main is M, A, C, without B."></picture>
+
+</details>
 
 ## Start
 
