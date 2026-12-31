@@ -134,7 +134,7 @@ Turns for other heavy programs, such as a game that draws or a tool that needs t
 | `title`, `about` | | the heading in the panel, and a line below it that says what these programs are. Without a title it is the name |
 | `seconds` | 20 | between two starts while one runs, as a program that begins does not show yet what it needs |
 
-- `--card-gb 11` and `--minutes 5` count for this one time. `--as "a name"` is for programs that belong to no worktree; they can be started from any folder if they call the copy of the program in the project by its path.
+- `--card-gb 11` and `--minutes 5` count for this one time. `--as "a name"` is for programs that belong to no worktree; they can be started from any folder if they call the copy of the program in the project by its path. With the name of the worktree it is started in, the panel shows the task of that worker.
 - A script that has to start the program itself takes `turn game --hold`. It says `TURN` when it is time, and the turn ends when its input is closed. If a process id is written to its input, the turn lasts until that process has ended.
 - `--alone` is for a measurement: it begins when nothing else has a turn of this name, and nobody begins beside it. While it waits, a program behind it may start if its `--minutes` end before those of the one that runs longest, so the latest moment for the measurement never moves. If that one ends early, the measurement can still begin later than it would have. So name honest minutes; without them `minutes` counts.
 - Within a turn, the variable `OUROBOROS_TURNS` has its name, and asking for it again gives it at once.

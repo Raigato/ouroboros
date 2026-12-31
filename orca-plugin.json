@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ouroboros",
   "name": "Ouroboros",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Shows the landing queue of a project: what lands now, what waits, how the last branches ended, and which workers build. A click on a worker opens it.",
   "icon": "icon.png",
   "engines": {

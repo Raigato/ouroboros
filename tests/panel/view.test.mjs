@@ -102,6 +102,12 @@ test('turns for other programs: in the order they get it, and one entry for whoe
   assert.ok(barOf({ problem: null, status: status({}), turns: [kind] }, T).tooltip.includes('Game: 1 now, 5 waiting'))
 })
 
+test('two that wait under one name are one entry only if they are known to be the same worker', () => {
+  const turn = (worker, began = null) => ({ name: 'x', worker, main: false, asked: T - 60, began, has: began !== null })
+  const [view] = turnsOf([{ name: 'game', tickets: [turn(null, T - 5), turn('x'), turn(null), turn('x')] }], T)
+  assert.deepEqual(view.next.map((each) => [each.worker, each.times]), [['x', 2], [null, 1]])
+})
+
 test('a measurement: that it waits or runs, and why nobody begins beside it', () => {
   const turn = (name, began, more) => ({ name, worker: name, main: false, asked: T - 60, began, has: began !== null, ...more })
   const of = (...tickets) => turnsOf([{ name: 'game', tickets }], T)[0]

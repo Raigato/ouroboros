@@ -219,6 +219,12 @@ print("\\n".join(queue.picture(queue.read_json(queue.HOME / "status.json"))))
         for words, where in ((("turn", "game"), "turns/game/"), (("build",), "")):
             said = ask(*words, "--", sys.executable, "-c", look.format(where), at=folder)
             check("TICKET /" not in said and "TICKET " in said and (";first" in said) == wanted, f"The same for {words[0]} in the workspace {name}: {'first' if wanted else 'as usual'}")
+    game = WORK / "worker_game"
+    (game / "deep").mkdir()
+    for who, at, wanted, what in ((game.name, game, True, "A turn with the name of the worktree it is asked from says which one that is"), (game.name, game / "deep", True, "also from a folder in it"),
+                                  ("Pictures", game, False, "one with another name does not"), (game.name, project, False, "nor one from elsewhere")):
+        said = ask("turn", "game", "--as", who, "--", sys.executable, "-c", look.format("turns/game/"), at=at)
+        check(f"TICKET {who}|False|" in said and (f";from={game}|" in said) == wanted and (";from=" in said) == wanted, what)
     write(WORK / "worker_tool", b="new")
     said = ask("turn", "game", "--", sys.executable, "-c", look.format("turns/game/"), at=WORK / "worker_tool")
     check("TICKET " in said and ";first" not in said, "Other work that is not committed yet counts too")

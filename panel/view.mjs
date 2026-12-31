@@ -108,23 +108,25 @@ export function buildsOf(all, time, lack = null, reason = null) {
 export function turnsOf(kinds, time, reason = null) {
   return kinds.map(({ name, title, about, tickets, why = null }) => {
     const who = (each) => ({ name: each.main ? 'Main checkout' : each.name, worker: each.worker })
+    // The same name can belong to somebody else, if it is not known whose turn it is.
+    const keyOf = (each) => JSON.stringify([who(each).name, each.worker ?? null])
     const marks = (each) => ({ ...(each.alone && { alone: true }), ...(each.first && !each.has && { first: firstOf(true, reason) }) })
     const has = tickets.filter((each) => each.has)
     const measures = has.find((each) => each.alone)
     const waiting = tickets.filter((each) => !each.has)
     const next = new Map()
     for (const each of waiting) {
-      const { name: key, worker } = who(each)
+      const key = keyOf(each)
       if (next.has(key)) next.get(key).times++
-      else next.set(key, { name: key, worker, since: clock(time - each.asked), times: 1, ...marks(each) })
+      else next.set(key, { ...who(each), since: clock(time - each.asked), times: 1, ...marks(each) })
     }
-    const busy = new Set(has.map((each) => who(each).name))
+    const busy = new Set(has.map(keyOf))
     return {
       name,
       title: title ?? name[0].toUpperCase() + name.slice(1),
       about: about ?? 'Programs that take turns, so that the computer has room for each.',
       now: has.map((each) => ({ ...who(each), since: `for ${clock(time - (each.began ?? each.asked))}`, waited: waitedBefore(each), ...marks(each) })),
-      next: [...next.values()].sort((a, b) => busy.has(a.name) - busy.has(b.name)),
+      next: [...next].sort(([a], [b]) => busy.has(a) - busy.has(b)).map(([, each]) => each),
       why: why ?? (measures && waiting.length ? `${who(measures).name} measures alone` : null),
       waiting: waiting.length
     }

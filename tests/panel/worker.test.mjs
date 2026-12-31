@@ -241,6 +241,43 @@ test('reads the turns for other programs, with the words of the settings, and na
   assert.deepEqual((await worker.request('status.get')).turns.map(({ name, title, about }) => [name, title, about]), [['game', 'Test games', 'They draw.']])
 })
 
+test('a turn under the name of a worktree has the description of its worker, if the ticket says which worktree it is', async () => {
+  const folder = path.join(tickets, 'turns', 'game')
+  const place = (...parts) => path.join(root, ...parts)
+  await mkdir(folder, { recursive: true })
+  /** A worktree of a project, with the project's queue. */
+  const worktree = async (project, ...parts) => {
+    const own = place(project, '.git', 'worktrees', parts.join('-'))
+    await mkdir(own, { recursive: true })
+    await mkdir(place(...parts), { recursive: true })
+    await writeFile(path.join(own, 'commondir'), '../..\n')
+    await writeFile(place(...parts, '.git'), `gitdir: ${own}\n`)
+  }
+  await withWorkers([['1', place('w', 'lists')], ['2', place('w', 'mails')], ['3', place('w', 'sleeps')], ['4', place('w', 'else')]],
+    { 1: [agent('t1', 'Lists: fill while scrolling')], 2: [agent(null, 'Mails name the day')], 3: [agent('t3', 'Sleeps')], 4: [agent('t4', 'Else')] })
+  await another('second', status({}))
+  for (const name of ['lists', 'mails', 'sleeps', 'else']) await worktree('game', 'w', name)
+  await worktree('second', 'v', 'mails')
+  await worktree('game', 'other', 'else')
+  const ticket = (second, text) => writeFile(path.join(folder, `0${1_798_629_000 + second + 62_135_596_800}0000000-${process.pid}`), text)
+  await ticket(1, `lists|False|08:49;minutes=5;from=${place('w', 'lists')}|3|1798629500`)
+  await ticket(2, `Pictures|False|08:49;minutes=6|9|1798629500`)
+  await ticket(3, `mails|False|08:52;minutes=10;from=${place('w', 'mails')}|2`)
+  await ticket(4, `sleeps|False|08:52;minutes=10|2`) // of an older copy of the program: it could be anybody
+  await ticket(5, `mails|False|08:53;minutes=4;from=${place('v', 'mails')}|2`) // of another project
+  await ticket(6, `${place('w', 'lists')}|False|08:53;minutes=60|2`)
+  await ticket(7, `${place('other', 'else')}|False|08:54;minutes=60|2`) // not the folder of the worker of that name
+  await ticket(8, `Tool|False|08:55;minutes=4;from=${place('w', 'lists')}|2`)
+  await writeFile(path.join(queue, 'about.json'), JSON.stringify({ tickets }))
+  const got = await worker.request('status.get')
+  assert.deepEqual(got.turns[0].tickets.map((each) => [each.name, each.has, got.workers[each.worker]?.title ?? null]), [
+    ['lists', true, 'Lists: fill while scrolling'], ['Pictures', true, null], ['mails', false, 'Mails name the day'], ['sleeps', false, null], ['mails', false, null],
+    ['lists', false, 'Lists: fill while scrolling'], ['else', false, null], ['Tool', false, null]])
+  assert.ok(!JSON.stringify(got).includes(path.basename(root)), 'the panel hears of no folder')
+  await worker.request('worker.open', { name: 'lists' })
+  assert.deepEqual(worker.host.callsOf('terminal.focus'), [{ terminalId: 't1' }])
+})
+
 test('reads the marks of a ticket: a measurement without its second ticket, and the order with whoever goes first', async () => {
   const folder = path.join(tickets, 'turns', 'game')
   await mkdir(folder, { recursive: true })

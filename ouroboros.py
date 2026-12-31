@@ -1245,8 +1245,16 @@ def lacks(queue, rule, limit, needs, since):
     return f"the processor is busy: {load:.0f} %" if (load := processor()) > rule.load else None
 
 
-def wait_for_turn(name, settings, who, needs, gone, tell, minutes=None, measures=False, first_of_all=False):
-    """Returns the ticket: closing it ends the turn. minutes is how long it may take at most, and measures whether it has to be alone. Whoever is the next one, and finds no room for as long as the rule has patience, goes on as soon
+def worktree_called(name):
+    """The folder of this name that this runs in, if it is a worktree: whoever gives a turn the name of their own worktree means that one. None if
+    there is none."""
+    here = Path.cwd()
+    return next((each for each in (here, *here.parents) if same(each.name, name) and (each / ".git").exists() and not re.search(r"[|;\n]", str(each))), None)
+
+
+def wait_for_turn(name, settings, who, needs, gone, tell, minutes=None, measures=False, first_of_all=False, worktree=None):
+    """Returns the ticket: closing it ends the turn. minutes is how long it may take at most, and measures whether it has to be alone. worktree is the one
+    that who is the name of, for whoever shows the turns: the order does not ask for it. Whoever is the next one, and finds no room for as long as the rule has patience, goes on as soon
     as no other one runs: what fills the computer then does not know these turns, and may stay for hours. New rules on main count at once also for those
     who wait already, as everybody waits for the first one."""
     folder, rule = turn_folder(settings, name), settings.turns[name]
@@ -1255,7 +1263,7 @@ def wait_for_turn(name, settings, who, needs, gone, tell, minutes=None, measures
     mine = f"{now:019}-{os.getpid()}"
     held = Ticket(folder / mine)
     try:
-        held.write(f"{who}|False|{time.strftime('%H:%M')};minutes={rule.minutes if minutes is None else minutes:.10g}{';alone' * measures}{';first' * first_of_all}|{needs:g}")
+        held.write(f"{who}|False|{time.strftime('%H:%M')};minutes={rule.minutes if minutes is None else minutes:.10g}{';alone' * measures}{';first' * first_of_all}{f';from={worktree}' if worktree else ''}|{needs:g}")
         if measures:
             held.second = Ticket(folder / f"{now + 1:019}-{os.getpid()}")
             held.second.write(f"kept free by {re.split(r'[\\/]', who)[-1]}|False|{time.strftime('%H:%M')};alone;kept{';first' * first_of_all}|0")
@@ -1342,6 +1350,7 @@ def turn(name, words, hold, asker, who, needs, minutes, measures=False):
     if bool(words) == hold:
         sys.exit("Either a command after --, or --hold.")
     rule, listener = settings.turns[name], Listener() if hold else None
+    worktree = worktree_called(who) if who else None
     who, needs, minutes = re.sub(r"[|\s]+", " ", who or str(checkout_here())), 0 if measures else rule.card_gb if needs is None else needs, rule.minutes if minutes is None else minutes
     leave_room(settings.limit.processor)
     has = [each for each in os.environ.get("OUROBOROS_TURNS", "").split(",") if each]
@@ -1358,7 +1367,7 @@ def turn(name, words, hold, asker, who, needs, minutes, measures=False):
 
     try:        # within a turn of that name nobody asks for another one
         held = contextlib.nullcontext() if name in has else contextlib.closing(wait_for_turn(name, settings, who, needs, gone, tell, minutes, measures,
-                                                                                                          checkout_goes_first(settings, checkout_here())))
+                                                                                                          checkout_goes_first(settings, checkout_here()), worktree))
     except Gone:
         return 1
     except NotAlone as why:

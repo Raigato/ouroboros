@@ -19,6 +19,12 @@ const OTHERS = 'Another project'
 
 let stop = () => {}
 
+/** Whether both are the same folder, however they are written. */
+function isSame(one, other) {
+  const [a, b] = [one, other].map((each) => path.resolve(each))
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
 export default function activate(orca) {
   let projects = [] // with a queue: id, name, folder of the queue, and whether something is wrong there
   let around = 0
@@ -81,9 +87,15 @@ export default function activate(orca) {
 
   /** What the panel gets. It never hears of the projects without a queue, nor of the ids of workspaces and terminals. */
   const shown = () => ({
-    ...state, call: about.call, first: about.first ?? null, builds, turns, lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad })),
+    ...state, call: about.call, first: about.first ?? null, builds, turns: turns.map((kind) => ({ ...kind, tickets: kind.tickets.map(forPanel) })), lack, trouble, project: chosen?.id ?? null, projects: projects.map(({ id, name, bad }) => ({ id, name, bad })),
     workers: Object.fromEntries([...workers].map(([name, { title }]) => [name, { title }]))
   })
+
+  /** A turn without its folder, and without its worker if the workspace that Orca knows by that name is another folder. */
+  const forPanel = ({ folder, ...each }) => {
+    const known = workers.get(each.worker)?.folder
+    return { ...each, worker: known && !isSame(known, folder) ? null : each.worker }
+  }
 
   /** The projects of this computer that have a queue. */
   async function lookAround() {
@@ -142,7 +154,7 @@ export default function activate(orca) {
   async function buildsHere() {
     if (!chosen || !about.tickets) return []
     const mine = []
-    for (const { root, ticket: _, ...each } of await readBuilds(about.tickets)) {
+    for (const { root, folder: _folder, ticket: _, ...each } of await readBuilds(about.tickets)) {
       if (await isHere(root)) mine.push(each)
     }
     return mine
@@ -153,10 +165,10 @@ export default function activate(orca) {
   async function turnsHere() {
     if (!chosen) return []
     return Promise.all((await readTurns(about)).map(async ({ tickets: all, why, ...kind }) => {
-      const shown = await Promise.all(all.map(async ({ root, name, main, asked, began, builds: has, alone, first }) => {
-        const own = !/[\\/]/.test(root) // It is a name, not a folder.
-        const here = !own && (await isHere(root))
-        return { name: own || here ? name : OTHERS, worker: here && !main ? name : null, main: here && main, asked, began, has, alone, first }
+      const shown = await Promise.all(all.map(async ({ root, folder, name, main, asked, began, builds: has, alone, first }) => {
+        const own = root !== folder // It is a name. Only if the ticket says which worktree that is, it is known whose turn it is.
+        const here = folder !== null && (await isHere(folder))
+        return { name: own || here ? name : OTHERS, folder, worker: here && !main ? name : null, main: here && main, asked, began, has, alone, first }
       }))
       // The reason names those who are running.
       return { ...kind, tickets: shown, why: shown.some((each) => each.name === OTHERS) ? null : why }

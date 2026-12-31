@@ -69,8 +69,10 @@ export async function readBuilds(folder) {
     const main = isMain === 'True'
     const marks = since.split(';').slice(1)
     const others = found.filter((each) => !each.main)
+    const from = marks.find((each) => each.startsWith('from='))?.slice(5)
     found.push({
-      ticket: name, root, main, kind: kind ?? null,
+      // A turn can have a name in place of the folder, and then say which worktree of that name asked.
+      ticket: name, root, folder: /[\\/]/.test(root) ? root : from ?? null, main, kind: kind ?? null,
       asked: Number(ticks.slice(0, -7)) - 62135596800,
       began: began ? Number(began) : null,
       alone: marks.includes('alone'), kept: marks.includes('kept'), first: marks.includes('first'),
