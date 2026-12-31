@@ -51,8 +51,17 @@ const TURNS = {
   first: films('the graphics card is full: 9 of 16 GB are in use, 9 more are needed; who has ended by 14:20 may start before it',
     turn('winter-sale', 260, 140), { ...turn('landing-queue', 20, null), first: true }, turn('user-names', 120, null), turn('order-forms', 65, null))
 }
+// The numbers at the top: two kinds of work without a landing, and all kinds with two digits.
+const many = (number, make) => Array.from({ length: number }, (_, at) => make(at))
+BUILDS.runs = [build('faster-lists', 60, 26)]
+TURNS.runs = films('another one has just started', turn('order-forms', 290, 50), turn('The picture maker', 260, 18, null),
+  ...['mail-texts', 'winter-sale', 'user-names', 'night-colours', 'search-hints', 'parcel-choice'].map((name, at) => turn(name, 239 - 40 * at, null)))
+BUILDS.busy = [...many(11, (at) => build(`shelf-${at + 1}`, 400, 90 + at)), ...many(14, (at) => build(`box-${at + 1}`, 300 - at, null))]
+TURNS.busy = films(null, ...many(12, (at) => turn(`lamp-${at + 1}`, 500, 95 + at)), ...many(26, (at) => turn(`door-${at + 1}`, 300 - at, null)))
 BUILDS.first = [build('mail-texts', 330, 74), { ...build('landing-queue', 15, null), first: true }, build('search-hints', 300, null, 'small')]
 STATES.builds = STATES.turns = STATES.waits = STATES.measures = STATES.empty
+STATES.runs = STATES.empty
+STATES.busy = { ...base, alive: T, now: { ...working, branches: many(10, (at) => entry(`road-${at + 1}`, `Road ${at + 1}`)) }, waiting: many(23, (at) => entry(`way-${at + 1}`, `Way ${at + 1}`, { since: T - 60, held: null, again: null })) }
 STATES.first = { ...STATES.working, waiting: [entry('landing-queue', 'The queue says why the first one waits', { since: T - 30, held: null, again: null, first: FIRST }), ...queue] }
 STATES.both = { ...STATES.working, now: { ...working, steps: [step('rebase', 81, 79), step('build', 79, null)], tests: null } }
 STATES.several = STATES.working

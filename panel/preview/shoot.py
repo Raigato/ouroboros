@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 PAGE = HERE / "page.html"
-HEIGHTS = {"working": 720, "waiting": 640, "failed": 720, "retry": 700, "empty": 480, "stopped": 860, "log": 480, "none": 260, "choose": 220, "several": 700, "builds": 900, "turns": 1000, "both": 1100, "waits": 760, "measures": 680, "first": 1800}
+HEIGHTS = {"working": 720, "waiting": 640, "failed": 720, "retry": 700, "empty": 480, "stopped": 860, "log": 480, "none": 260, "choose": 220, "several": 700, "builds": 900, "turns": 1000, "both": 1100, "waits": 760, "measures": 680, "first": 1800, "runs": 860, "busy": 620}
 BROWSERS = ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
             "/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
 LIGHT = "--orca-background:#fff;--orca-foreground:#1c1c1c;--orca-muted-foreground:#666;--orca-secondary:#f4f4f4;--orca-accent:#eaeaea;--orca-border:#dcdcdc;--orca-ring:#777;"

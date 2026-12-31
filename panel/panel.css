@@ -49,7 +49,7 @@ select {
 }
 .mark { flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--orca-background); background: var(--bad); }
 
-/* The head: the snake, and what it does in one line. */
+/* The head: the snake, what it does in a few words, and the numbers. */
 .lead { display: flex; align-items: center; gap: 14px; }
 .lead > div:last-child { min-width: 0; }
 .lead p { margin-top: 3px; }
@@ -67,6 +67,15 @@ select {
 .notice strong { display: block; font-size: 14px; }
 code, pre { font-family: var(--orca-font-mono, monospace); font-size: 12px; }
 .notice code, #top code { display: block; margin-top: 6px; user-select: all; }
+
+/* What goes on now, and how many wait for it. A line that is colored has something going on, as in the lists; the numbers say the same. */
+.counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+.counts li { padding-top: 6px; border-top: 4px solid var(--track); white-space: nowrap; }
+.counts .now { border-color: var(--runs); }
+.counts .held { border-color: var(--held); }
+.counts strong { display: block; font-size: 22px; line-height: 1.15; font-weight: 650; }
+.counts .none, .counts .none strong { color: var(--orca-muted-foreground); font-weight: 400; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* One entry of a list: the border on its left says how it stands, as its words do. */
 .item { padding: 1px 0 1px 10px; border-left: 4px solid var(--quiet); }

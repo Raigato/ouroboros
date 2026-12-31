@@ -1,7 +1,7 @@
 // Draws what the worker read. It asks once when it is shown, then hears of every change.
 // Only the clocks go on by themselves; Orca closes this page while it is hidden.
 import { ring } from './ring.mjs'
-import { besides, buildsOf, count, short, startOf, turnsOf, viewOf } from './view.mjs'
+import { buildsOf, count, countsOf, short, startOf, turnsOf, viewOf } from './view.mjs'
 
 const FEW = 6
 const MISSING = {
@@ -72,14 +72,21 @@ function picker({ projects = [], project }) {
     note ? `<span class="mark" role="img" aria-label="${safe(note)}" title="${safe(note)}">!</span>` : ''}`
 }
 
-function headline(view, building) {
+/** The state of the landing line. The numbers stand below it. */
+function headline(view) {
   if (view.state === 'stopped') return 'Stopped'
   if (view.state === 'working') return view.landing.branches.length > 1 ? `Landing ${view.landing.branches.length} together` : 'Landing'
-  if (view.state === 'waiting') return count(view.waiting.length, 'branch waits', 'branches wait')
-  return `Nothing to swallow.${building ? ` ${building}.` : ''}`
+  return view.state === 'waiting' ? 'Waiting to land' : 'Nothing to swallow'
 }
 
-function top(view, building) {
+/** What goes on now, and below each number how many wait for the same. */
+function numbers(counts) {
+  return `<ul class="counts" aria-label="Now and waiting">${counts.map(({ label, now, waiting, to, held }) =>
+    `<li class="${now ? (held ? 'held' : 'now') : ''}"><p class="${now ? '' : 'none'}"><strong class="number">${now}</strong> ${label}<span class="unseen">,</span></p><p class="small number ${
+      waiting ? '' : 'none'}">${waiting} waiting<span class="unseen"> ${to}</span></p></li>`).join('')}</ul>`
+}
+
+function top(view, counts) {
   const left = view.notUploaded
   const uploaded = left === null ? 'never uploaded' : left ? `${count(left, 'commit')} not uploaded` : 'all uploaded'
   const progress = view.landing ? view.landing.progress : view.state === 'empty' ? 1 : 0
@@ -89,8 +96,8 @@ function top(view, building) {
     : ''
   return `${notice}<div class="lead"><div class="snake ${view.failed ? 'failed' : view.state}">${ring(progress, view.state === 'working')}${
     view.landing ? `<span class="percent number">${Math.round(progress * 100)}%</span>` : ''}</div>
-<div><h1>${headline(view, building)}</h1>${view.failed ? `<p class="bad">${count(view.failed, 'branch', 'branches')} failed</p>` : ''}
-<p class="quiet">Main is ${safe(view.main)}, ${uploaded}${view.counted && left !== null ? ` (counted ${view.counted})` : ''}</p></div></div>`
+<div><h1>${headline(view)}</h1>${view.failed ? `<p class="bad">${count(view.failed, 'branch', 'branches')} failed</p>` : ''}
+<p class="quiet">Main is ${safe(view.main)}, ${uploaded}${view.counted && left !== null ? ` (counted ${view.counted})` : ''}</p></div></div>${numbers(counts)}`
 }
 
 function now({ landing, state: how }) {
@@ -166,7 +173,7 @@ function show() {
   const view = viewOf(state.status, time())
   const building = buildsOf(state.builds ?? [], time(), state.lack, state.first)
   const others = turnsOf(state.turns ?? [], time(), state.first)
-  draw('top', top(view, besides(building, others)))
+  draw('top', top(view, countsOf(view, building, others)))
   draw('now', now(view))
   draw('waiting', waiting(view))
   draw('builds', builds(building))

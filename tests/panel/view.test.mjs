@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { barOf, besides, buildsOf, turnsOf, viewOf } from '../../panel/view.mjs'
+import { barOf, buildsOf, countsOf, turnsOf, viewOf } from '../../panel/view.mjs'
 
 const T = 1_000_000
 const result = (branch, state, ended) => ({ branch, title: branch, state, ended, commit: 'c'.repeat(40), tip: null, step: null, reason: null, log: null })
@@ -96,10 +96,25 @@ test('turns for other programs: in the order they get it, and one entry for whoe
   assert.deepEqual(view.next, [{ name: 'x', worker: 'x', since: '5:00', times: 2 }, { name: 'Main checkout', worker: null, since: '0:30', times: 1 }, { name: 'Pictures', worker: null, since: '6:40', times: 2 }])
   assert.equal(turnsOf([{ ...kind, title: 'Test games' }], T)[0].title, 'Test games')
   assert.deepEqual([view.why, turnsOf([{ ...kind, why: 'it is big' }], T)[0].why], [null, 'it is big'])
-  const builds = buildsOf([{ name: 'y', main: false, kind: 'big', asked: T, began: T, builds: true }, { name: 'z', main: false, kind: 'big', asked: T, began: null, builds: false }], T)
-  assert.equal(besides(builds, [view]), '1 building, 6 waiting for a turn')
-  assert.equal(besides(buildsOf([], T), []), '')
   assert.ok(barOf({ problem: null, status: status({}), turns: [kind] }, T).tooltip.includes('Game: 1 now, 5 waiting'))
+})
+
+test('the numbers at the top: what lands, builds and runs, and what waits for each', () => {
+  const build = (builds, kind = 'big') => ({ name: 'x', main: false, kind, asked: T, began: builds ? T : null, builds })
+  const kind = (has, waits) => ({ name: 'film', tickets: Array.from({ length: has + waits }, (_, at) => ({ name: `x${at}`, worker: null, asked: T, began: at < has ? T : null, has: at < has })) })
+  const counts = (more, builds = [], kinds = []) => countsOf(viewOf(status(more), T), buildsOf(builds, T), turnsOf(kinds, T))
+  const said = (...all) => counts(...all).map((each) => `${each.now} ${each.label}, ${each.waiting} waiting ${each.to}`)
+  assert.deepEqual(said({}), ['0 landing, 0 waiting to land', '0 building, 0 waiting to build', '0 running, 0 waiting to run'])
+  assert.deepEqual(said({}, [build(true)], [kind(2, 6)]), ['0 landing, 0 waiting to land', '1 building, 0 waiting to build', '2 running, 6 waiting to run'])
+  // The build of a landing is a step of it, and the kinds of turns count together.
+  const landing = { now: now([step('build', T)]), waiting: [one, one] }
+  assert.deepEqual(said({ ...landing, alive: T }, [build(true, 'landing'), build(false)], [kind(10, 11), kind(1, 1)]),
+    ['1 landing, 2 waiting to land', '0 building, 1 waiting to build', '11 running, 12 waiting to run'])
+  // A failure changes no number, and a stopped landing is not called one that goes on.
+  assert.deepEqual(said({ results: [result('a/x', 'failed', 5)] }), said({}))
+  assert.deepEqual(said({ ...landing, alive: T - 100 })[0], '1 stopped, 2 waiting to land')
+  assert.deepEqual(counts({ ...landing, alive: T - 100 }).map((each) => each.held), [true, false, false])
+  assert.deepEqual(said({ waiting: [one], alive: T - 100 })[0], '0 landing, 1 waiting to land')
 })
 
 test('two that wait under one name are one entry only if they are known to be the same worker', () => {

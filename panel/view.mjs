@@ -138,13 +138,18 @@ function waitedBefore({ asked, began }) {
   return minutes > 0 ? `waited ${minutes} min before` : ''
 }
 
-/** Who is busy besides the landings, in a few words. */
-export function besides(builds, turns) {
-  const waits = builds.next.length + turns.reduce((sum, each) => sum + each.waiting, 0)
-  return [builds.now.length && `${builds.now.length} building`, waits && `${waits} waiting for a turn`].filter(Boolean).join(', ')
+/** The numbers at the top: of landings, builds and turns how many go on now, and how many wait for that. A landing of a stopped queue does
+ *  not go on. Whoever waits for several turns counts as often, as in the status bar. */
+export function countsOf(view, builds, turns) {
+  const sum = (numbers) => numbers.reduce((all, each) => all + each, 0)
+  return [
+    { label: view.state === 'stopped' && view.landing ? 'stopped' : 'landing', now: view.landing?.branches.length ?? 0, waiting: view.waiting.length, to: 'to land', held: view.state === 'stopped' },
+    { label: 'building', now: builds.now.length, waiting: builds.next.length, to: 'to build', held: false },
+    { label: 'running', now: sum(turns.map((each) => each.now.length)), waiting: sum(turns.map((each) => each.waiting)), to: 'to run', held: false }
+  ]
 }
 
-/** The same in the few words of a status bar. They have to say what it is to somebody who does not know the queue. Red is only for a
+/** How it stands in the few words of a status bar. They have to say what it is to somebody who does not know the queue. Red is only for a
  *  failure or a stop, and an older failure does not hide what lands now: the tooltip names it. */
 export function barOf(state, time) {
   if (state.problem || !state.status) return { text: '🐍 Ouroboros', tone: 'neutral', tooltip: 'Ouroboros: open its panel to see what is missing' }
