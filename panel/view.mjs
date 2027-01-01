@@ -43,7 +43,8 @@ export function viewOf(status, time) {
   const { now, waiting, results } = status
   // A hand-in starts the queue, so it counts as a sign of life while nothing lands.
   const signs = [status.alive ?? 0, ...(now ? [] : waiting.map((each) => each.since ?? 0))]
-  const stopped = Boolean(now || waiting.length) && time - Math.max(...signs) > ALIVE
+  const sign = Math.max(...signs)
+  const stopped = Boolean(now || waiting.length) && time - sign > ALIVE
   // The newest first, so a landing seen before a failure of the same branch came after it.
   const landed = new Set()
   const lately = results.map((result) => {
@@ -76,6 +77,8 @@ export function viewOf(status, time) {
   const state = stopped ? 'stopped' : landing ? 'working' : waiting.length ? 'waiting' : 'empty'
   return {
     state,
+    // Since when, and at which step of a landing. Without any sign of life nobody knows when.
+    stopped: stopped ? [sign && ago(time - sign), landing && `during ${landing.step}`].filter(Boolean).join(', ') : null,
     // As in the status bar, an older failure does not color what goes on now: its line stays.
     snake: failed && state === 'empty' ? 'failed' : state,
     failed,
@@ -166,7 +169,7 @@ export function barOf(state, time) {
   const turns = turnsOf(state.turns ?? [], time).map((each) => `${each.title}: ${each.now.length} now, ${each.waiting} waiting`)
   const item = (text, tone, ...parts) =>
     ({ text: `🐍 ${text}`, tone, tooltip: ['Ouroboros, the landing queue', ...parts, failed, building && `Builds of workers: ${building}`, ...turns].filter(Boolean).join('. ').slice(0, 256) })
-  if (view.state === 'stopped') return item('Queue stopped', 'danger', `Stopped. Start it again: ${startOf(state)}`, waits)
+  if (view.state === 'stopped') return item('Queue stopped', 'danger', `Stopped${view.stopped ? ` ${view.stopped}` : ''}. Start it again: ${startOf(state)}`, waits)
   if (view.state === 'working') {
     const { branches, step, progress } = view.landing
     return item(`Landing ${Math.round(progress * 100)}%`, 'success', `Landing ${branches.map((each) => short(each.branch)).join(', ')}, at the step ${step}`, waits)

@@ -103,7 +103,7 @@ Begin with `python <path>/ouroboros.py status`. `wait <branch>` prints the whole
 
 | What you see | What to do |
 |---|---|
-| "OUROBOROS IS STOPPED" | It was killed. `start` goes on; main is whole. If it stops again, the end of `runner.log` says why |
+| "OUROBOROS IS STOPPED" | It was killed, for example with the computer; the line below says when and during which step. `start` goes on; main is whole. To have that done at each logon, show the person https://github.com/Raigato/ouroboros#start-at-the-logon and leave the choice with them. If it stops again, the end of `runner.log` says why |
 | A branch is held: "In the main checkout stand in the way" | Those files are changed, not in git, or open there. They belong to somebody. Show the person what is changed there (`git diff`), and ask whether it can go or has to land too, on a branch of its own. Never delete, stash or commit it unasked. If the answer is that it can go, look first that nothing else is in those files. Once they are clean, `start`, or wait five minutes |
 | Held for another reason | It is tried again every five minutes. `start` tries at once. `status` and `wait` can show the old reason for a moment longer: what counts is how `wait` ends |
 | Failed at rebase, "collides in" | On the branch, run the `git rebase` command it names, solve it, test, commit, hand in again. For generated files take either side |

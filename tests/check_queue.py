@@ -2,6 +2,8 @@
 
     python tests/check_queue.py [words]     only the cases whose names have one of the words"""
 import json
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -124,7 +126,7 @@ def crash_while_building(p):
     now = json.loads((p.home / "now.json").read_text("utf-8"))
     (p.home / "now.json").write_text(json.dumps(now | {"alive": now["alive"] - 100}), "utf-8")
     code, said = p.queue("status")
-    assert "WAS AT   slow" in said and "NOW" not in said, said
+    assert "WAS AT   slow" in said and "NOW" not in said and ", during build. main" in said.splitlines()[1], said
     assert "IS STOPPED" in said.splitlines()[0] and "start" in said.splitlines()[0], said
     assert p.git("rev-parse", "main") == before
     code, said = p.queue("wait", "slow")
@@ -302,6 +304,84 @@ def busy_build_is_tried_again(p):
     assert p.queue("wait", "busy")[0] == 0, p.log()
 
 
+def a_shutdown_is_no_fault_of_the_branch(p):
+    """A check that could not start, or was ended from outside, says nothing, also if another one has found a fault by then. Nor does a fault that is
+    found while nothing can start. A program that is not there is a fault still, or nobody would ever hear of it."""
+    sign, code = p.folder / "down", 0xC0000142 if os.name == "nt" else None
+    ends = f"import ctypes; ctypes.windll.kernel32.ExitProcess({code})" if code else "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+    p.worker("late", {"source/broken": "x\n", "tools/pages.py": f"import pathlib\nif pathlib.Path({str(sign)!r}).exists():\n    {ends}\nprint('1 pages')\n"})
+    sign.write_text("")
+    p.queue("hand-in", "late")
+    p.until(lambda: p.status()["waiting"] and p.status()["waiting"][0]["held"])
+    held = p.status()["waiting"][0]["held"]
+    assert "docs says nothing about the branch" in held and ("0xC0000142" in held or not code) and not p.status()["results"], p.status()
+    sign.unlink()
+    p.queue("start")
+    assert p.queue("wait", "late")[0] == 1 and result_of(p, "late")["reason"] == "it does not build", p.log()
+    p.worker("nowhere", {"ouroboros.toml": SETTINGS.replace('["python", "tools/pages.py"]', '["no-such-program-at-all"]')})
+    assert p.queue("hand-in", "nowhere", "--wait")[0] == 1 and result_of(p, "nowhere")["reason"] == "the docs are wrong", p.log()
+
+
+def a_fault_while_the_computer_goes_down(p):
+    """The script itself ends with 1, as its own programs were ended: the queue has to see by itself what goes on. Its copy of Windows says so here."""
+    sign = p.folder / "down"
+    program = p.text(p.program)
+    asked = 'def goes_down():\n'
+    assert asked in program
+    p.write(p.main, {p.program: program.replace(asked, asked + f"    if Path({str(sign)!r}).exists():\n        return 'The computer is shutting down.'\n")})
+    p.commit(p.main, "A computer that can go down")
+    p.worker("script", {"source/broken": "x\n"})
+    p.worker("collides", {"source/a.c": "one\n"})
+    p.write(p.main, {"source/a.c": "two\n"})
+    p.commit(p.main, "Two")
+    sign.write_text("")
+    for name in ("script", "collides"):
+        p.queue("hand-in", name)
+    p.until(lambda: len([each for each in p.status()["waiting"] if each["held"]]) == 2)
+    assert all("shutting down" in each["held"] for each in p.status()["waiting"]) and not p.status()["results"], p.status()
+    sign.unlink()
+    p.queue("start")
+    assert p.queue("wait", "script")[0] == 1 and p.queue("wait", "collides")[0] == 1, p.log()
+    assert result_of(p, "collides")["step"] == "rebase", p.status()
+
+
+def git_that_cannot_run(p):
+    """The queue neither ends nor blames anybody, and lands when git is back."""
+    sign, program = p.folder / "down", p.text(p.program)
+    asked = "    if why := ended_from_outside(answer.returncode):"
+    assert asked in program
+    p.write(p.main, {p.program: program.replace(asked, f"    if Path({str(sign)!r}).exists() and NOW.get('steps'):\n        answer.returncode = next(iter(FROM_OUTSIDE))\n" + asked)})
+    p.commit(p.main, "A git that can fail")
+    p.worker("slow", {"source/slow": "", "data/s.txt": "s\n"})
+    p.queue("hand-in", "slow")
+    p.until(p.builds)
+    sign.write_text("")
+    p.until(lambda: "git could not run" in p.log() and "slow waits" in p.log())
+    sign.unlink()
+    assert p.runner(), "the queue has ended"
+    p.queue("start")
+    assert p.queue("wait", "slow")[0] == 0, p.log()
+
+
+def starts_without_a_window(p):
+    """As at the logon: pythonw.exe has no output. One that was cut off and is held lands, and with nothing to do nothing happens."""
+    without = Path(sys.executable).with_name("pythonw.exe")
+    if not without.exists():
+        return
+    begin = lambda: subprocess.run([without, p.main / p.program, "start"], cwd=p.main, env=p.environment, timeout=60).returncode
+    assert begin() == 0 and not p.runner(), "nothing waits"
+    p.worker("slow", {"source/slow": "", "data/s.txt": "s\n"})
+    p.queue("hand-in", "slow")
+    p.until(p.builds)
+    for each in p.runner():
+        kill(each)
+    file = p.home / "waiting/slow.json"
+    file.write_text(json.dumps(json.loads(file.read_text("utf-8")) | {"held": "why", "again": time.time() + 300}), "utf-8")
+    assert begin() == 0
+    p.until(lambda: not file.exists())
+    assert result_of(p, "slow")["state"] == "landed", p.log()
+
+
 def a_few_lines_are_enough(p):
     """A project without anything special, whose main has another name, and that begins to use the queue with this very branch."""
     p.git("branch", "-m", "trunk")
@@ -349,7 +429,8 @@ def a_new_program_takes_over(p):
 
 CASES = [red_among_three, what_is_shown_from_the_first_hand_in_to_the_end, crash_while_building, branch_with_merges, files_in_the_main_checkout, many_starts_and_taking_out, two_at_once, conflict, red_build_and_docs,
          crash_while_moving, outdated_generated_file, main_moves_meanwhile, titles, tests_are_counted_and_none_is_left_out, settings_come_with_the_branch,
-         busy_build_is_tried_again, a_few_lines_are_enough, a_new_program_takes_over, waits_for_memory]
+         busy_build_is_tried_again, a_shutdown_is_no_fault_of_the_branch, a_fault_while_the_computer_goes_down, git_that_cannot_run, starts_without_a_window,
+         a_few_lines_are_enough, a_new_program_takes_over, waits_for_memory]
 
 if __name__ == "__main__":
     sys.exit(play_all(CASES))

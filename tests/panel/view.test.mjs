@@ -89,6 +89,16 @@ test('a stopped landing has a stopped clock', () => {
   assert.equal(view.landing.took, '0:30')
 })
 
+test('a stopped queue says since when, and during which step', () => {
+  const stopped = (more) => viewOf(status(more), T).stopped
+  const cut = { alive: T - 1020, now: now([step('rebase', T - 1100, T - 1080), step('build', T - 1080)]) }
+  assert.equal(stopped(cut), '17 min ago, during build')
+  assert.equal(stopped({ waiting: [{ ...one, since: T - 300 }] }), '5 min ago', 'nobody has started it since the hand-in')
+  assert.equal(stopped({ waiting: [one] }), '', 'nobody knows')
+  assert.equal(stopped({ ...cut, alive: T }), null)
+  assert.ok(barOf({ problem: null, status: status(cut) }, T).tooltip.includes('Stopped 17 min ago, during build. Start it again'))
+})
+
 test('the status bar says what it is, and is red only for a failure or a stop', () => {
   const bar = (more, builds = []) => barOf({ problem: null, status: status(more), builds }, T)
   const said = (more) => [bar(more).text, bar(more).tone]

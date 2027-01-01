@@ -31,6 +31,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import ctypes
+import errno
 import fnmatch
 import hashlib
 import json
@@ -287,6 +288,41 @@ def goes_first(settings, changed):
     return any(map(named, changed)) and all(named(each) or beside(each) for each in changed)
 
 
+# ---------------------------------------------------------------- Programs that the computer does not let run
+
+# How a program ends that the system did not let start, or ended from outside, as at a shutdown. None of it says anything about a branch.
+FROM_OUTSIDE = {
+    0xC0000142: "it could not start, as when the computer shuts down or has no room for more programs",        # STATUS_DLL_INIT_FAILED
+    0xC000026B: "it could not start, as the computer shuts down",       # STATUS_DLL_INIT_FAILED_LOGOFF
+    0xC0000017: "there was no memory to start it",      # STATUS_NO_MEMORY
+    0xC000012D: "there was no memory to start it",      # STATUS_COMMITMENT_LIMIT
+    0xC000013A: "it was ended from outside",            # STATUS_CONTROL_C_EXIT
+    0x40010004: "it was ended from outside, as at a shutdown",          # DBG_TERMINATE_PROCESS
+} if WINDOWS else {-each: "it was ended from outside, as at a shutdown" for each in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
+
+
+def ended_from_outside(code):
+    """Why the exit code of a program says nothing about what it checked, or None."""
+    return f"{FROM_OUTSIDE[code]} (exit code {f'0x{code:08X}' if WINDOWS else code})" if code in FROM_OUTSIDE else None
+
+
+def is_own_fault(problem):
+    """Whether a program cannot be started because of what was asked for, and not for want of room: it is not there, or is no program."""
+    return isinstance(problem, (FileNotFoundError, NotADirectoryError, PermissionError)) or getattr(problem, "winerror", None) == 193 or problem.errno == errno.ENOEXEC
+
+
+def goes_down():
+    """Whether the computer shuts down or starts no programs any more, in a few words, or None. A script whose own programs were ended says only that
+    it failed, so whoever finds a fault asks this before believing it."""
+    if WINDOWS and ctypes.windll.user32.GetSystemMetrics(0x2000):       # SM_SHUTTINGDOWN
+        return "The computer is shutting down."
+    try:
+        try_git("--version")
+    except Later as problem:
+        return str(problem)
+    return None
+
+
 # ---------------------------------------------------------------- Git
 
 
@@ -296,8 +332,17 @@ def clean_environment():
 
 
 def try_git(*arguments, at=None):
-    return subprocess.run(["git", *map(str, arguments)], cwd=at, env={**clean_environment(), "GIT_EDITOR": "true", "GIT_ASK_YESNO": "false"},
-                          stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", **QUIET)
+    """Later if git itself could not run: then its answer says nothing, neither yes nor no."""
+    try:
+        answer = subprocess.run(["git", *map(str, arguments)], cwd=at, env={**clean_environment(), "GIT_EDITOR": "true", "GIT_ASK_YESNO": "false"},
+                                stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", **QUIET)
+    except OSError as problem:
+        if is_own_fault(problem):
+            raise
+        raise Later(f"git cannot be started now: {problem}") from None
+    if why := ended_from_outside(answer.returncode):
+        raise Later(f"git could not run: {why}")
+    return answer
 
 
 def git(*arguments, at=None):
@@ -816,12 +861,19 @@ class Leash:
                 os.killpg(self.process.pid, signal.SIGKILL)
 
 
+def python():
+    """The Python that runs this. Of the one without a window on Windows, the usual one beside it: only that gives its programs an output."""
+    own = Path(sys.executable)
+    usual = own.with_name("python.exe")
+    return str(usual) if own.name.lower() == "pythonw.exe" and usual.exists() else sys.executable
+
+
 def launch(run, slow=None, **options):
     """Starts a command of the settings: a text through the shell, a list without one. python is the Python that runs this."""
     if isinstance(run, str):
         ready = run if WINDOWS else ["/bin/sh", "-c", run]
     else:
-        ready = [sys.executable if run[0] == "python" else run[0] if "/" in run[0] or "\\" in run[0] else shutil.which(run[0]) or run[0], *run[1:]]
+        ready = [python() if run[0] == "python" else run[0] if "/" in run[0] or "\\" in run[0] else shutil.which(run[0]) or run[0], *run[1:]]
     if WINDOWS:
         if slow is not None:
             options["creationflags"] = subprocess.CREATE_NO_WINDOW | (subprocess.IDLE_PRIORITY_CLASS if slow else subprocess.BELOW_NORMAL_PRIORITY_CLASS)
@@ -1570,7 +1622,10 @@ class Checks:
             try:
                 process = launch(run, self.slow, cwd=WORK, env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT)
             except OSError as problem:
-                return False, f"{run if isinstance(run, str) else run[0]} cannot be started: {problem}"
+                said = f"{run if isinstance(run, str) else run[0]} cannot be started: {problem}"
+                if is_own_fault(problem):
+                    return False, said
+                raise Later(said) from None
             leash, late = Leash(process), False
             try:
                 process.wait(minutes * MINUTE)
@@ -1585,6 +1640,8 @@ class Checks:
             file.write(f"======== {what}: {seconds:.0f} s, exit code {process.returncode}{', stopped as it took too long' if late else ''}\n{said}\n")
         if late:
             raise Later(f"{what} took more than {minutes:g} minutes. Log: {self.log}")
+        if why := ended_from_outside(process.returncode):
+            raise Later(f"{what} says nothing about the branch: {why}. Log: {self.log}")
         return process.returncode == 0, said
 
     def fault(self, step, reason, said, show=None):
@@ -1877,6 +1934,9 @@ def land(entries):
             if problems := in_the_way(tip, new):
                 raise Later("In the main checkout stand in the way: " + ", ".join(problems[:5]))
         except Out as problem:
+            if why := goes_down():
+                hold(entry, why)
+                continue
             # With another one below it, it has its own turn in the next round.
             if not ready:
                 finish(entry, "failed", str(problem), problem.step, problem.reason)
@@ -1905,6 +1965,10 @@ def land(entries):
             begins_again("A file was in the way, now in parts")
             one_by_one(plain[:1], plain[1:])
     except Out as problem:
+        if why := goes_down():
+            for entry in plain:
+                hold(entry, why)
+            return
         if not log.exists() or not log.stat().st_size:      # nothing had run yet
             log.write_text(f"{problem}\n", "utf-8")
         if len(ready) == 1:
@@ -1965,23 +2029,33 @@ def run():
         prepare()
         leave_room(settings_of_main().limit.processor)
         while True:
-            with Lock("state"):
-                entries = waiting()
-                if not entries or Path(__file__).read_bytes() != program:
-                    # Inside the lock, so whoever hands in now sees that nobody is at work.
-                    with SHOWN:
-                        end.set()
-                        NOW.clear()
-                        (HOME / "now.json").unlink(missing_ok=True)
-                        write_status()
-                    say("the queue ends")
-                    turn.release()
-                    break
-            due = [entry for entry in entries if entry.get("again", 0) <= time.time()]
-            if due:
-                land(due[:settings_of_main().at_once])
-                at_rest()
-            else:
+            due = []
+            try:
+                with Lock("state"):
+                    tidy_up()       # if git could not run in the middle of moving main
+                    entries = waiting()
+                    if not entries or Path(__file__).read_bytes() != program:
+                        # Inside the lock, so whoever hands in now sees that nobody is at work.
+                        with SHOWN:
+                            end.set()
+                            NOW.clear()
+                            (HOME / "now.json").unlink(missing_ok=True)
+                            with contextlib.suppress(Later):
+                                write_status()
+                        say("the queue ends")
+                        turn.release()
+                        break
+                due = [entry for entry in entries if entry.get("again", 0) <= time.time()]
+                if due:
+                    land(due[:settings_of_main().at_once])
+                    at_rest()
+            except Later as problem:        # not even git can run
+                for entry in due:
+                    hold(entry, str(problem))
+                with contextlib.suppress(Later):
+                    at_rest()
+                due = []
+            if not due:
                 time.sleep(2)
     except Exception:
         say(traceback.format_exc())
@@ -2003,7 +2077,7 @@ def start_queue():
     if not due or not turn.take():
         return
     turn.release()
-    command = [sys.executable, str(PROGRAM), "run"]
+    command = [python(), str(PROGRAM), "run"]
     options = {"cwd": COMMON, "env": clean_environment(), "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if not WINDOWS:
         subprocess.Popen(command, start_new_session=True, **options)
@@ -2068,10 +2142,17 @@ def clock(seconds):
     return f"{int(seconds) // 60}:{int(seconds) % 60:02}"
 
 
-def is_stopped(status):
-    """Something is to be done, and whoever does it gives no sign of life. A hand-in starts the queue, so it counts as one while nothing lands."""
+def stopped_since(status):
+    """The last sign of life, if something is to be done and whoever does it gives none any more, else None. A hand-in starts the queue, so it counts
+    as one while nothing lands."""
     signs = [status["alive"] or 0, *(each["since"] for each in status["waiting"] if not status["now"])]
-    return bool(status["now"] or status["waiting"]) and time.time() - max(signs) > ALIVE
+    return max(signs) if (status["now"] or status["waiting"]) and time.time() - max(signs) > ALIVE else None
+
+
+def at_time(when):
+    """The time of day, and the day if it is another one."""
+    day = time.localtime(when)
+    return time.strftime("%H:%M" if day[:3] == time.localtime()[:3] else "%Y-%m-%d %H:%M", day)
 
 
 def builds():
@@ -2147,9 +2228,11 @@ def parts_of_picture(status, building=(), lack=None, kinds=(), no_room=None):
     green, red, yellow = colors()
     left = status["not_uploaded"]
     uploaded = "never uploaded" if left is None else f"{len(left)} not uploaded" if left else "all uploaded"
-    now, stopped = status["now"], is_stopped(status)
+    now, since = status["now"], stopped_since(status)
+    stopped = since is not None
     if stopped:
-        lines = [red(f"OUROBOROS IS STOPPED. Start it again: {CALL} start"), f"{BRANCH} {status['main']}, {uploaded}"]
+        during = f", during {now['steps'][-1]['name']}" if now else ""
+        lines = [red(f"OUROBOROS IS STOPPED. Start it again: {CALL} start"), f"Since {at_time(since)}{during}. {BRANCH} {status['main']}, {uploaded}"]
     else:
         lines = ["OUROBOROS" + f"{BRANCH} {status['main']}, {uploaded}".rjust(WIDE - 9)]
     if not now and not status["waiting"]:
@@ -2167,7 +2250,8 @@ def parts_of_picture(status, building=(), lack=None, kinds=(), no_room=None):
             else:
                 parts.append((name + (" ok" if name in reached else ""), str))
         plain = " > ".join(text for text, _ in parts)
-        took = clock(time.time() - now["began"]) + (f" of about {max(1, round(status['usual_seconds'] / 60))} min" if status["usual_seconds"] else "")
+        # A stopped landing does not go on: its clock ends with the last sign of life.
+        took = clock(max(0, (since if stopped else time.time()) - now["began"])) + (f" of about {max(1, round(status['usual_seconds'] / 60))} min" if status["usual_seconds"] else "")
         lines.append(" " * 9 + " > ".join(paint(text) for text, paint in parts) + took.rjust(max(len(took) + 1, WIDE - 9 - len(plain))))
         if now.get("short") and not stopped:
             lines += textwrap.wrap(f"waits: {now['short']}", WIDE, initial_indent=" " * 9, subsequent_indent=" " * 9)
@@ -2606,6 +2690,8 @@ def main():
     said = sys.argv[1:]
     cut = said.index("--") if "--" in said else len(said)
     chosen, words = parser.parse_args(said[:cut]), said[cut + 1:]
+    if sys.stdout is None:      # pythonw.exe, as at the logon
+        sys.stdout = sys.stderr = open(os.devnull, "w")
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     find_places(anywhere=chosen.command in ("turn", "limit"))
     try:
@@ -2626,7 +2712,7 @@ def main():
         if chosen.command == "turn":
             return turn(chosen.branch or "", words, chosen.hold, chosen.asker, chosen.who, chosen.card_gb, chosen.minutes, chosen.alone)
         return {"follow": follow, "not-uploaded": not_uploaded, "start": start, "run": run, "init": init}[chosen.command]()
-    except Wrong as problem:
+    except (Wrong, Later) as problem:
         sys.exit(str(problem))
 
 

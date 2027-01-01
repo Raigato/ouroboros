@@ -100,7 +100,31 @@ A coding agent can do all of this for you: see [the skill](#the-skill).
 | `build [--small] [-- command]` | builds this worktree when it is its turn, or runs the command |
 | `turn <name> -- command` | runs another heavy program, such as a game, when it is its turn |
 
-Nothing has to run all the time. The first `hand-in` starts the queue in the background, and it ends when nothing waits. If it is killed, for example with the computer, main is whole, and the next command goes on where it was.
+Nothing has to run all the time. The first `hand-in` starts the queue in the background, and it ends when nothing waits. If it is killed, for example with the computer, main is whole, and the next `start`, `hand-in` or `wait` goes on where it was. Until then `status` says that it is stopped, since when, and during which step.
+
+A shutdown is never the fault of a branch. If a program could not start or was ended from outside, as with exit code `0xC0000142` on Windows, or if the computer is going down when a check fails, the branch stays in the queue and is tried again. A program that is not there at all is a fault still, as it would never run.
+
+## Start at the logon
+
+After a restart nobody goes on with the queue by itself until somebody calls it. If you want that, let your computer call `start` when you log on. With nothing waiting it does nothing and ends. What waits is tried at once, also what was held.
+
+On Windows a shortcut in your own Startup folder does it, without administrator rights and without a window. Run this in PowerShell, with the folder of your main checkout and the path of `ouroboros.py` in it:
+
+```powershell
+$project = 'C:\path\to\project'
+$program = "$project\ouroboros.py"
+$python = python -c "import pathlib, sys; print(pathlib.Path(sys.executable).with_name('pythonw.exe'))"
+$file = Join-Path ([Environment]::GetFolderPath('Startup')) "Ouroboros $(Split-Path $project -Leaf).lnk"
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($file)
+$link.TargetPath = $python
+$link.Arguments = "`"$program`" start"
+$link.WorkingDirectory = $project
+$link.Save()
+```
+
+To try it, double-click the shortcut: `status` shows whether something lands. To remove it, delete the shortcut; `shell:startup` in the Run dialog opens the folder. Each project needs its own. It takes a copy of `ouroboros.py` that can run without a window: an older one ends at once under `pythonw.exe`.
+
+On Linux and macOS a line in `crontab -e` should do the same, which nobody has tried yet: `@reboot cd /path/to/project && python3 ouroboros.py start`.
 
 ## Claude Code in auto mode
 

@@ -93,7 +93,7 @@ function top(view, counts) {
   const progress = view.landing ? view.landing.progress : view.state === 'empty' ? 1 : 0
   const waits = view.waiting.length + (view.landing?.branches.length ?? 0)
   const notice = view.state === 'stopped'
-    ? `<div class="notice" role="alert"><strong>Ouroboros is stopped</strong>${count(waits, 'branch is', 'branches are')} not landed, and nothing works on ${waits === 1 ? 'it' : 'them'}. Start it again in the folder of the project:<code>${safe(startOf(state))}</code></div>`
+    ? `<div class="notice" role="alert"><strong>Ouroboros is stopped</strong>${view.stopped ? `It stopped ${safe(view.stopped)}. ` : ''}${count(waits, 'branch is', 'branches are')} not landed, and nothing works on ${waits === 1 ? 'it' : 'them'}. Start it again in the folder of the project:<code>${safe(startOf(state))}</code></div>`
     : ''
   return `${notice}<div class="lead"><div class="snake ${view.snake}">${ring(progress, view.state === 'working')}${
     view.landing ? `<span class="percent number">${Math.round(progress * 100)}%</span>` : ''}</div>

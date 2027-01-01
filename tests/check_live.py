@@ -413,6 +413,22 @@ def goes_on_whatever_happens_to_the_files(p):
         assert terminal.code(0) is None
 
 
+def a_stopped_landing_says_since_when_and_its_clock_stands_still(p):
+    alive = time.time() - 1020
+    cut = {"branches": [branch("one")], "began": alive - 58, "tests": None, "short": None,
+           "steps": [{"name": "rebase", "began": alive - 58, "ended": alive - 55}, {"name": "build", "began": alive - 55, "ended": None}]}
+    when = queue.at_time(alive)     # with the day, shortly after midnight
+    with p.watch() as terminal:
+        p.write(now=cut, alive=alive)
+        said = terminal.until("OUROBOROS IS STOPPED")
+        assert f"Since {when}, during build." in said and "0:58 of about 3 min" in said, said
+        time.sleep(2)
+        assert "0:58 of about 3 min" in terminal.text(), terminal.text()
+        p.write(waiting=[branch("one", since=alive)], alive=None)
+        assert f"Since {when}. main" in terminal.until(f"Since {when}. ")
+    assert queue.at_time(1).startswith("19"), "another day is named"
+
+
 def a_queue_that_is_about_to_start_is_not_stopped(p):
     with p.watch() as terminal:
         p.write(waiting=[branch("one")], alive=None)
@@ -524,7 +540,7 @@ def fits_into_every_window(p):
 
 
 CASES = [without_a_terminal_it_is_the_usual_one, a_queue_that_is_about_to_start_is_not_stopped, nothing_is_left_out_before_the_first_step, opens_renews_itself_and_ends_quietly, ctrl_c_ends_nobody_else, draws_only_what_has_changed, shows_builds_turns_and_why_the_first_one_waits,
-         main_that_moves_or_is_uploaded_shows_at_once, goes_on_whatever_happens_to_the_files, follows_the_size_of_the_window, only_reads, leaves_the_terminal_right_after_an_error,
+         main_that_moves_or_is_uploaded_shows_at_once, goes_on_whatever_happens_to_the_files, a_stopped_landing_says_since_when_and_its_clock_stands_still, follows_the_size_of_the_window, only_reads, leaves_the_terminal_right_after_an_error,
          several_at_once, fits_into_every_window]
 
 

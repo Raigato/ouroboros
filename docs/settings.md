@@ -36,7 +36,7 @@ minutes = 30
 | `inputs` | all | files and folders the build is made from. If they are as they were at the last build, it is not built again |
 | `minutes` | 60 | after that it is stopped, and tried again later |
 | `show` | the last 10 lines | pattern of the lines to show if it fails |
-| `later` | none | pattern of a line that says: not the fault of the branch, try again later |
+| `later` | none | pattern of a line that says: not the fault of the branch, try again later. A program that could not start or was ended from outside, as at a shutdown, needs no pattern: that is tried again in any case, for a build, a test and generated files |
 
 The landings build in a worktree of their own that stays, so a build only has to do what is new.
 
